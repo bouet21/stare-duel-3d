@@ -569,7 +569,7 @@ func _build_play_page(parent: Control) -> void:
 	map_row.add_child(_map_opt)
 
 	_map_random_note = Label.new()
-	_map_random_note.text = "En Pilla-Pilla y Patata Caliente online se elige un mapa aleatorio distinto cada ronda."
+	_map_random_note.text = "Este modo elige un mapa de parkour aleatorio distinto cada ronda online."
 	_map_random_note.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_map_random_note.add_theme_font_size_override("font_size", 11)
 	_map_random_note.add_theme_color_override("font_color", UiTheme.COL_CYAN)
@@ -1467,6 +1467,9 @@ func _on_show_mode_info() -> void:
 		GameState.GameMode.CURSED_HILL:
 			_mode_info_dialog.title = "Cómo funciona: Zona Maldita"
 			_mode_info_dialog.dialog_text = "ZONA MALDITA (REY DE LA COLINA)\n\n• Aparece una gran zona dorada en el mapa que rota de posición cada 20s.\n• El primer pistolero en acumular 25s dentro de la zona gana la ronda al instante.\n• Si entran los dos pistoleros a la vez, la zona entra en disputa hasta que uno eche o elimine al otro.\n• Si el Ente elimina a ambos pistoleros, se lleva el punto."
+		GameState.GameMode.BLACKOUT_TAG:
+			_mode_info_dialog.title = "Cómo funciona: Apagón: Pilla-Pilla"
+			_mode_info_dialog.dialog_text = "APAGÓN: PILLA-PILLA (OSCURIDAD TOTAL)\n\n• Todas las luces del mapa están APAGADAS y la niebla es completamente negra.\n• Reglas completas de Pilla-Pilla: todos tienen la misma velocidad de parkour (330/640 u/s), mapa aleatorio cada ronda, sin disparos y con habilidades.\n• Pulsa Click Derecho para encender/apagar tu linterna táctica.\n• ¡OJO!: Solo congelas/frenas al Ente si tu linterna está ENCENDIDA iluminándolo (según el modo Fácil -100 u/s o Difícil 2s elegido por el Host).\n• El Ente recibe pulsos de rayos X (1.4s cada 4s) y gana si pilla a todos; si se acaba el tiempo, ganan los corredores vivos."
 		_:
 			_mode_info_dialog.title = "Cómo funciona: Duelo Clásico"
 			_mode_info_dialog.dialog_text = "DUELO CLÁSICO\n\n• 2 Pistoleros PvP con USP-S (20 cuerpo / 50 cabeza) contra 1 Ente inmortal que ve a través de las paredes.\n• Si un pistolero elimina al otro, NO gana el punto todavía: debe escapar y sobrevivir al Ente hasta que termine el tiempo (25s) para llevarse la ronda.\n• Mirar al Ente dentro del cono central lo congela en seco; en cuanto apartas la vista acelera rápido para cazarte cuerpo a cuerpo.\n• El Ente gana la partida al llegar a 5 puntos; los pistoleros ganan al alcanzar las rondas elegidas por el Host."

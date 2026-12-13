@@ -67,15 +67,46 @@ func _ready() -> void:
 
 
 func _apply_arena_graphics() -> void:
-	var is_blackout := (GameState.game_mode == GameState.GameMode.BLACKOUT)
+	var is_blackout := GameState.is_blackout_mode()
+	var is_deep := GameState.is_deep_blackout_mode()
 	if dir_light != null:
 		dir_light.shadow_enabled = GameState.shadows_enabled
-		dir_light.light_energy = 0.035 if is_blackout else 0.95
+		dir_light.light_energy = 0.004 if is_deep else (0.035 if is_blackout else 0.95)
 	if world_env != null and world_env.environment != null:
 		world_env.environment.glow_enabled = GameState.glow_enabled
 		world_env.environment.fog_enabled = is_blackout or (GameState.graphics_preset != 0)
-		world_env.environment.ambient_light_energy = 0.045 if is_blackout else 0.42
-		world_env.environment.fog_density = 0.042 if is_blackout else 0.012
+		if is_deep:
+			world_env.environment.background_mode = Environment.BG_COLOR
+			world_env.environment.background_color = Color(0.002, 0.003, 0.006)
+			world_env.environment.ambient_light_energy = 0.008
+			world_env.environment.fog_light_color = Color(0.003, 0.004, 0.008)
+			world_env.environment.fog_density = 0.056
+		else:
+			world_env.environment.background_mode = Environment.BG_SKY
+			world_env.environment.ambient_light_energy = 0.045 if is_blackout else 0.42
+			world_env.environment.fog_light_color = Color(0.052, 0.064, 0.098)
+			world_env.environment.fog_density = 0.042 if is_blackout else 0.012
+	_apply_arena_map_lights(is_blackout, is_deep)
+
+
+func _apply_arena_map_lights(is_blackout: bool, is_deep: bool) -> void:
+	if arena_builder == null:
+		return
+	for node in arena_builder.find_children("*", "OmniLight3D", true, false):
+		var ol := node as OmniLight3D
+		if ol == null:
+			continue
+		if not ol.has_meta("base_energy"):
+			ol.set_meta("base_energy", ol.light_energy)
+		var base_e: float = float(ol.get_meta("base_energy"))
+		if is_deep:
+			ol.visible = false
+		elif is_blackout:
+			ol.visible = true
+			ol.light_energy = base_e * 0.25
+		else:
+			ol.visible = true
+			ol.light_energy = base_e
 
 
 func _exit_tree() -> void:
@@ -97,6 +128,7 @@ func _ensure_map_loaded(map_id: int) -> void:
 		spawn_shooter_b.global_transform = _map_data["shooter_b"]
 	if _map_data.has("entity"):
 		spawn_entity.global_transform = _map_data["entity"]
+	_apply_arena_graphics()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -372,6 +404,11 @@ func _rpc_begin_round(
 				hud_message.emit("RONDA %d — BALIZAS · ERES EL ENTE" % round_num, "¡Impide que activen las 5 balizas! · Derriba a ambos corredores a la vez para ganar", Color(1.0, 0.25, 0.3))
 			else:
 				hud_message.emit("RONDA %d — COOPERATIVO: 5 BALIZAS" % round_num, "Sin fuego amigo · Uno congela al Ente, el otro carga las 5 balizas (3s) o revive al compañero", Color(0.32, 0.96, 0.65))
+		elif m == GameState.GameMode.BLACKOUT_TAG:
+			if local_p.role == GameState.Role.ENTITY:
+				hud_message.emit("RONDA %d — APAGÓN PILLA-PILLA · ERES EL ENTE" % round_num, "Oscuridad total · Velocidad igualada (640 u/s) · Rayos X a pulsos cada 4s · ¡Pilla a todos!", Color(1.0, 0.20, 0.28))
+			else:
+				hud_message.emit("RONDA %d — APAGÓN: PILLA-PILLA" % round_num, "Oscuridad total · Parkour sin disparos · Click Der linterna (solo frenas al Ente iluminándolo)", Color(0.45, 0.88, 1.0))
 		elif m == GameState.GameMode.BLACKOUT:
 			if local_p.role == GameState.Role.ENTITY:
 				hud_message.emit("RONDA %d — APAGÓN · ERES EL ENTE" % round_num, "Tus rayos X pulsan cada 4s · Solo te congelan si te enfocan con la linterna encendida", Color(1.0, 0.22, 0.32))
@@ -442,8 +479,8 @@ func _host_check_entity_observation(delta: float) -> void:
 		var shooter := spawned_players[pid] as PlayerController
 		if shooter == null or not shooter.is_alive or shooter.is_downed or shooter.role != GameState.Role.SHOOTER:
 			continue
-		# In Apagón (Blackout), you ONLY freeze the Entity if your tactical flashlight is ON!
-		if GameState.game_mode == GameState.GameMode.BLACKOUT and not shooter.flashlight_on:
+		# In Apagón / Apagón Pilla-Pilla, you ONLY affect the Entity if your tactical flashlight is ON!
+		if GameState.is_blackout_mode() and not shooter.flashlight_on:
 			continue
 
 		var eye_pos := shooter.get_eye_position()
@@ -1079,7 +1116,7 @@ func _rpc_on_player_killed(victim_id: int, killer_id: int, is_headshot: bool, is
 			lp.play_kill_sfx()
 
 	if is_melee:
-		var verb := "PILLÓ A" if GameState.game_mode == GameState.GameMode.TAG_PILLA else "[CUERPO A CUERPO]"
+		var verb := "PILLÓ A" if GameState.is_tag_rules_mode() else "[CUERPO A CUERPO]"
 		killfeed_event.emit("☠ %s %s %s" % [killer_name, verb, victim_name], Color(1.0, 0.25, 0.3))
 		if killer_id == local_id:
 			hit_feedback.emit("melee", 999, victim_pos)
@@ -1105,7 +1142,7 @@ func _host_evaluate_round_outcome() -> void:
 	# Case 1: All Shooters/Runners are caught/dead/downed -> The Entity wins the round!
 	if active_shooters.is_empty():
 		if _entity_peer_id != 0 and NetworkManager.players.has(_entity_peer_id):
-			var win_msg := "EL ENTE PILLÓ A TODOS" if GameState.game_mode == GameState.GameMode.TAG_PILLA else ("EL ENTE DERRIBÓ AL EQUIPO" if GameState.game_mode == GameState.GameMode.COOP_BEACONS else "EL ENTE ELIMINÓ A TODOS")
+			var win_msg := "EL ENTE PILLÓ A TODOS" if GameState.is_tag_rules_mode() else ("EL ENTE DERRIBÓ AL EQUIPO" if GameState.game_mode == GameState.GameMode.COOP_BEACONS else "EL ENTE ELIMINÓ A TODOS")
 			_host_award_round_win(_entity_peer_id, win_msg)
 		else:
 			_host_end_round_draw("RONDA TERMINADA")
@@ -1120,7 +1157,7 @@ func _host_evaluate_round_outcome() -> void:
 		var survivor_id := active_shooters[0]
 		if not GameState.is_last_shooter_alert:
 			GameState.is_last_shooter_alert = true
-			var cap_t := 30.0 if GameState.game_mode == GameState.GameMode.TAG_PILLA else GameState.LAST_SHOOTER_TIME_CAP
+			var cap_t := 30.0 if GameState.is_tag_rules_mode() else GameState.LAST_SHOOTER_TIME_CAP
 			GameState.phase_timer = minf(GameState.phase_timer, cap_t)
 			_rpc_last_shooter_alert.rpc(survivor_id, GameState.phase_timer)
 
@@ -1130,7 +1167,7 @@ func _rpc_last_shooter_alert(survivor_id: int, new_timer: float) -> void:
 	GameState.is_last_shooter_alert = true
 	GameState.phase_timer = new_timer
 	var survivor_name: String = str(NetworkManager.players.get(survivor_id, {}).get("name", "Corredor"))
-	var title := "¡ÚLTIMO CORREDOR!" if GameState.game_mode == GameState.GameMode.TAG_PILLA else "¡ÚLTIMO PISTOLERO!"
+	var title := "¡ÚLTIMO CORREDOR!" if GameState.is_tag_rules_mode() else "¡ÚLTIMO PISTOLERO!"
 	hud_message.emit(
 		title,
 		"%s debe sobrevivir %.0fs al Ente para ganar la ronda" % [survivor_name, new_timer],
@@ -1174,7 +1211,7 @@ func _host_handle_round_timeout() -> void:
 			_host_end_round_draw("TIEMPO AGOTADO — SIN CONTROL")
 		return
 
-	if GameState.game_mode == GameState.GameMode.TAG_PILLA:
+	if GameState.is_tag_rules_mode():
 		if alive_shooters.size() == 1:
 			_host_award_round_win(alive_shooters[0], "SOBREVIVIÓ AL PILLA-PILLA")
 		elif alive_shooters.size() > 1:
@@ -1469,13 +1506,14 @@ func _build_mode_props_for_round() -> void:
 
 func _host_tick_special_modes(delta: float) -> void:
 	var m := GameState.game_mode
-	if m == GameState.GameMode.BLACKOUT:
+	if GameState.is_blackout_mode(m):
 		_blackout_pulse_accum = fmod(_blackout_pulse_accum + delta, 4.0)
 		GameState.blackout_xray_on = (_blackout_pulse_accum < 1.4)
 		_mode_obj_sync_accum += delta
 		if _mode_obj_sync_accum >= 0.25:
 			_mode_obj_sync_accum = 0.0
-			var msg := "🌑 APAGÓN · PULSO RAYOS X ACTIVO" if GameState.blackout_xray_on else "🌑 APAGÓN · USA TU LINTERNA PARA CONGELAR AL ENTE"
+			var prefix := "🌑 APAGÓN PILLA-PILLA" if m == GameState.GameMode.BLACKOUT_TAG else "🌑 APAGÓN"
+			var msg := ("%s · PULSO RAYOS X ACTIVO" % prefix) if GameState.blackout_xray_on else ("%s · USA TU LINTERNA PARA FRENAR AL ENTE" % prefix)
 			_rpc_sync_mode_objective.rpc(msg, -1.0)
 		return
 

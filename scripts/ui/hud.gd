@@ -797,13 +797,16 @@ func update_player_state(data: Dictionary) -> void:
 				_hp_lbl.add_theme_color_override("font_color", Color(0.42, 0.98, 0.58) if hp > 40 else UiTheme.COL_CRIMSON.lightened(0.1))
 		var is_rel := bool(data.get("is_reloading", false))
 		var ammo_val := int(data.get("ammo", 12))
-		var fl_tag := ("_F1" if flash_on else "_F0") if m == GameState.GameMode.BLACKOUT else ""
-		var ammo_k := ("TAG_RUN_%d" % m) if is_tag else (("REL" if is_rel else str(ammo_val)) + fl_tag)
+		var fl_tag := ("_F1" if flash_on else "_F0") if GameState.is_blackout_mode(m) else ""
+		var ammo_k := (("TAG_RUN_%d" % m) + fl_tag) if is_tag else (("REL" if is_rel else str(ammo_val)) + fl_tag)
 		if ammo_k != _last_ammo_key:
 			_last_ammo_key = ammo_k
 			if m == GameState.GameMode.HOT_POTATO:
 				_ammo_lbl.text = "HUYE DE LA PATATA"
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			elif m == GameState.GameMode.BLACKOUT_TAG:
+				_ammo_lbl.text = "APAGÓN · %s" % ("🔦 ON" if flash_on else "🔦 OFF")
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN if flash_on else UiTheme.COL_TEXT_SUB)
 			elif is_tag:
 				_ammo_lbl.text = "PILLA-PILLA · HUYE"
 				_ammo_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78))

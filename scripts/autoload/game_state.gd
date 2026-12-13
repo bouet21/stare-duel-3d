@@ -17,6 +17,7 @@ enum GameMode {
 	BLACKOUT = 4,
 	ONE_BULLET = 5,
 	CURSED_HILL = 6,
+	BLACKOUT_TAG = 7,
 }
 
 const MODE_NAMES: Array[String] = [
@@ -27,6 +28,7 @@ const MODE_NAMES: Array[String] = [
 	"Apagón",
 	"Una Bala",
 	"Zona Maldita",
+	"Apagón: Pilla-Pilla",
 ]
 
 enum MatchPhase {
@@ -147,7 +149,7 @@ func _ready() -> void:
 func get_default_round_duration(mode: int = -1) -> int:
 	var m := game_mode if mode < 0 else mode
 	match m:
-		GameMode.TAG_PILLA:
+		GameMode.TAG_PILLA, GameMode.BLACKOUT_TAG:
 			return int(TAG_ROUND_TIME_SECONDS)
 		GameMode.HOT_POTATO:
 			return int(HOT_POTATO_TIME_SECONDS)
@@ -528,7 +530,7 @@ func get_mode_name(mode_id: int = -1) -> String:
 
 func is_chase_speed_mode(mode_id: int = -1) -> bool:
 	var m := game_mode if mode_id < 0 else mode_id
-	return m == GameMode.TAG_PILLA or m == GameMode.HOT_POTATO
+	return m == GameMode.TAG_PILLA or m == GameMode.HOT_POTATO or m == GameMode.BLACKOUT_TAG
 
 
 func does_entity_win_at_five(mode_id: int = -1) -> bool:
@@ -538,7 +540,22 @@ func does_entity_win_at_five(mode_id: int = -1) -> bool:
 
 func is_no_shoot_mode(mode_id: int = -1) -> bool:
 	var m := game_mode if mode_id < 0 else mode_id
-	return m == GameMode.TAG_PILLA or m == GameMode.HOT_POTATO
+	return m == GameMode.TAG_PILLA or m == GameMode.HOT_POTATO or m == GameMode.BLACKOUT_TAG
+
+
+func is_blackout_mode(mode_id: int = -1) -> bool:
+	var m := game_mode if mode_id < 0 else mode_id
+	return m == GameMode.BLACKOUT or m == GameMode.BLACKOUT_TAG
+
+
+func is_deep_blackout_mode(mode_id: int = -1) -> bool:
+	var m := game_mode if mode_id < 0 else mode_id
+	return m == GameMode.BLACKOUT_TAG
+
+
+func is_tag_rules_mode(mode_id: int = -1) -> bool:
+	var m := game_mode if mode_id < 0 else mode_id
+	return m == GameMode.TAG_PILLA or m == GameMode.BLACKOUT_TAG
 
 
 func role_to_label(role: int) -> String:

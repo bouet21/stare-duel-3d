@@ -379,11 +379,14 @@ func apply_role_appearance() -> void:
 		# Put all viewmodel meshes exclusively on Render Layer 3 (mask 4) for CS2 anti-clipping SubViewport!
 		_set_render_layers_recursive(viewmodel_root, 4)
 		# World camera renders Layer 1 (World) + Layer 2 (X-Ray for Entity), NEVER Layer 3 (Viewmodel)
-		var xray_ok := (role == GameState.Role.ENTITY) and (GameState.game_mode != GameState.GameMode.BLACKOUT or GameState.blackout_xray_on)
+		var xray_ok := (role == GameState.Role.ENTITY) and ((not GameState.is_blackout_mode()) or GameState.blackout_xray_on)
 		camera.cull_mask = (1 | 2) if xray_ok else 1
 		_update_flashlight_visuals()
 		if _entity_night_glow != null:
+			var deep_dark := GameState.is_deep_blackout_mode()
 			_entity_night_glow.visible = is_alive and (role == GameState.Role.ENTITY)
+			_entity_night_glow.light_energy = 0.42 if deep_dark else 0.75
+			_entity_night_glow.omni_range = 9.5 if deep_dark else 14.0
 	else:
 		visuals_root.visible = is_alive
 		character_rig_root.visible = is_alive and (_cloak_timer <= 0.0)
@@ -401,14 +404,16 @@ func get_pistol_reload_time() -> float:
 
 
 func _update_flashlight_visuals() -> void:
-	var is_blackout := (GameState.game_mode == GameState.GameMode.BLACKOUT)
+	var is_blackout := GameState.is_blackout_mode()
+	var is_deep := GameState.is_deep_blackout_mode()
 	var show_light := is_alive and not is_downed and (role == GameState.Role.SHOOTER) and flashlight_on
 	if _is_local_authority():
 		if _tactical_flashlight != null:
 			_tactical_flashlight.visible = show_light
-			_tactical_flashlight.light_energy = 5.4 if is_blackout else 2.6
-			_tactical_flashlight.spot_range = 34.0 if is_blackout else 28.0
-			_tactical_flashlight.spot_angle = 34.0 if is_blackout else 36.0
+			_tactical_flashlight.light_energy = 9.5 if is_deep else (5.4 if is_blackout else 2.6)
+			_tactical_flashlight.spot_range = 32.0 if is_deep else (34.0 if is_blackout else 28.0)
+			_tactical_flashlight.spot_angle = 32.0 if is_deep else (34.0 if is_blackout else 36.0)
+			_tactical_flashlight.spot_attenuation = 0.90 if is_deep else 1.2
 	else:
 		if is_blackout and show_light:
 			if _remote_flashlight == null:
@@ -421,6 +426,8 @@ func _update_flashlight_visuals() -> void:
 				_remote_flashlight.spot_angle = 32.0
 				_remote_flashlight.light_cull_mask = 1
 				head_pivot.add_child(_remote_flashlight)
+			_remote_flashlight.light_energy = 5.0 if is_deep else 4.2
+			_remote_flashlight.spot_angle = 28.0 if is_deep else 32.0
 			_remote_flashlight.visible = true
 		elif _remote_flashlight != null:
 			_remote_flashlight.visible = false
@@ -635,7 +642,7 @@ func _process(delta: float) -> void:
 	if not is_alive:
 		_update_spectator_camera(delta)
 		return
-	if role == GameState.Role.ENTITY and GameState.game_mode == GameState.GameMode.BLACKOUT:
+	if role == GameState.Role.ENTITY and GameState.is_blackout_mode():
 		camera.cull_mask = (1 | 2) if GameState.blackout_xray_on else 1
 	var target_eye_y := CROUCH_EYE_Y if (is_crouched or is_downed) else STAND_EYE_Y
 	_smooth_eye_y = lerpf(_smooth_eye_y, target_eye_y, minf(delta * 18.0, 1.0))
