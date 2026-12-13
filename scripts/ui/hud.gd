@@ -1,0 +1,1087 @@
+class_name HudUI
+extends Control
+
+signal resume_requested
+signal rematch_requested
+signal return_to_lobby_requested
+signal disconnect_requested
+
+## Dynamic CS2-style crosshair & hitmarker painter
+class CrosshairOverlay extends Control:
+	var is_entity: bool = false
+	var is_frozen: bool = false
+	var spread_rad: float = 0.004
+	var hit_timer: float = 0.0
+	var hit_max_timer: float = 0.24
+	var hit_color: Color = Color.WHITE
+	var hit_is_crit: bool = false
+	var _last_spread: float = -1.0
+	var _last_entity: bool = false
+	var _last_frozen: bool = false
+	var _had_hit: bool = false
+
+	func _process(delta: float) -> void:
+		var dirty := false
+		if hit_timer > 0.0:
+			hit_timer = maxf(0.0, hit_timer - delta)
+			dirty = true
+			_had_hit = true
+		elif _had_hit:
+			_had_hit = false
+			dirty = true
+
+		if absf(spread_rad - _last_spread) > 0.0004 or is_entity != _last_entity or is_frozen != _last_frozen:
+			_last_spread = spread_rad
+			_last_entity = is_entity
+			_last_frozen = is_frozen
+			dirty = true
+
+		if dirty:
+			queue_redraw()
+
+	func _draw() -> void:
+		var c := size * 0.5
+		if is_entity:
+			var dot_col := Color(0.55, 0.55, 0.6, 0.5) if is_frozen else Color(1.0, 0.18, 0.26, 0.95)
+			draw_circle(c, 4.0, dot_col)
+			draw_arc(c, 14.0, 0.0, TAU, 24, dot_col, 1.5)
+		else:
+			var gap := clampf(4.0 + spread_rad * 420.0, 4.0, 38.0)
+			var length := 8.0
+			var col := Color(0.25, 1.0, 0.48, 0.94)
+			var dirs: Array[Vector2] = [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]
+			for dir in dirs:
+				var p1: Vector2 = c + dir * gap
+				var p2: Vector2 = c + dir * (gap + length)
+				draw_line(p1, p2, Color(0, 0, 0, 0.78), 3.6)
+				draw_line(p1, p2, col, 1.8)
+
+		# Snappy Fortnite-style Hitmarker X with initial pop expansion
+		if hit_timer > 0.0:
+			var frac := clampf(hit_timer / hit_max_timer, 0.0, 1.0)
+			var pop := 1.0 + frac * (0.45 if hit_is_crit else 0.25)
+			var hc := Color(hit_color.r, hit_color.g, hit_color.b, minf(frac * 1.6, 1.0))
+			var d1 := (7.0 if hit_is_crit else 5.5) * pop
+			var d2 := (20.0 if hit_is_crit else 15.0) * pop
+			var w := 3.4 if hit_is_crit else 2.5
+			var bg_col := Color(0.0, 0.0, 0.0, hc.a * 0.65)
+			var corners: Array[Vector2] = [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]
+			for corner in corners:
+				var p1: Vector2 = c + corner * d1
+				var p2: Vector2 = c + corner * d2
+				draw_line(p1, p2, bg_col, w + 2.2)
+				draw_line(p1, p2, hc, w)
+
+
+## Floating Fortnite-style arced damage number popup
+class FloatingDamagePopup extends Label:
+	var vel: Vector2 = Vector2.ZERO
+	var life: float = 0.85
+	var max_life: float = 0.85
+	var base_scale: float = 1.0
+
+	func _process(delta: float) -> void:
+		life -= delta
+		if life <= 0.0:
+			queue_free()
+			return
+		vel.y += 240.0 * delta
+		position += vel * delta
+		var elapsed := max_life - life
+		var pop := 1.0 + maxf(0.0, 1.0 - elapsed / 0.14) * 0.45
+		scale = Vector2.ONE * (base_scale * pop)
+		modulate.a = clampf(life / 0.28, 0.0, 1.0)
+
+
+var _crosshair: CrosshairOverlay
+var _frozen_overlay: ColorRect
+var _frozen_lbl: Label
+var _top_panel: PanelContainer
+var _top_round_lbl: Label
+var _top_timer_lbl: Label
+var _top_role_lbl: Label
+
+var _fps_panel: PanelContainer
+var _fps_lbl: Label
+var _fps_accum: float = 0.0
+var _last_timer_sec: int = -1
+var _last_round_num: int = -1
+var _last_speed_u: int = -1
+var _last_walljump_tag: int = -1
+var _last_hp_key: String = ""
+var _last_ammo_key: String = ""
+var _last_role_key: int = -1
+var _last_ability_key: String = ""
+var _last_freeze_pill_key: String = ""
+var _last_spectate_name: String = ""
+
+var _banner_panel: PanelContainer
+var _banner_title: Label
+var _banner_sub: Label
+var _banner_timer: float = 0.0
+
+var _hp_lbl: Label
+var _speed_lbl: Label
+var _speed_bar: ProgressBar
+var _speed_bar_fill: StyleBoxFlat
+var _ammo_lbl: Label
+var _ability_lbl: Label
+var _ability_bar: ProgressBar
+var _ability_bar_fill: StyleBoxFlat
+var _freeze_pill: PanelContainer
+var _freeze_pill_lbl: Label
+var _mode_obj_panel: PanelContainer
+var _mode_obj_lbl: Label
+var _mode_obj_bar: ProgressBar
+var _spectate_panel: PanelContainer
+var _spectate_lbl: Label
+var _status_tint_rect: ColorRect
+var _hit_text_lbl: Label
+var _hit_text_timer: float = 0.0
+
+var _killfeed_vbox: VBoxContainer
+var _scoreboard_panel: PanelContainer
+var _scoreboard_vbox: VBoxContainer
+var _scoreboard_was_visible: bool = false
+
+var _pause_backdrop: ColorRect
+var _pause_fps_lbl: Label
+var _pause_context_lbl: Label
+var _pause_video_sync_cb: Callable
+var _pause_controls_sync_cb: Callable
+var _pause_sens_slider: HSlider
+var _pause_sens_lbl: Label
+var _pause_vfov_slider: HSlider
+var _pause_vfov_lbl: Label
+var _rematch_btn: Button
+var _lobby_btn: Button
+
+
+func _ready() -> void:
+	_build_hud()
+	NetworkManager.players_updated.connect(_on_players_updated_hud)
+	GameState.video_settings_changed.connect(_on_video_settings_changed)
+	_on_video_settings_changed()
+
+
+func _on_players_updated_hud() -> void:
+	if _scoreboard_panel != null and _scoreboard_panel.visible:
+		_refresh_scoreboard()
+
+
+func _on_video_settings_changed() -> void:
+	if _fps_panel != null:
+		_fps_panel.visible = GameState.show_fps_counter
+	if _pause_video_sync_cb.is_valid():
+		_pause_video_sync_cb.call()
+	if _pause_sens_slider != null:
+		_pause_sens_slider.value = GameState.mouse_sensitivity
+		_pause_sens_lbl.text = "%.4f" % GameState.mouse_sensitivity
+	if _pause_vfov_slider != null:
+		_pause_vfov_slider.value = GameState.viewmodel_fov
+		_pause_vfov_lbl.text = "%d°" % int(GameState.viewmodel_fov)
+
+
+func _build_hud() -> void:
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	# 0. Subtle full-screen status tint (behind HUD widgets: icy blue slow / violet cloak)
+	_status_tint_rect = ColorRect.new()
+	_status_tint_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_status_tint_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status_tint_rect.color = Color(0.0, 0.0, 0.0, 0.0)
+	_status_tint_rect.visible = false
+	add_child(_status_tint_rect)
+
+	# 1. Entity Frozen full-screen crimson border warning
+	_frozen_overlay = ColorRect.new()
+	_frozen_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_frozen_overlay.color = Color(0.80, 0.05, 0.12, 0.24)
+	_frozen_overlay.visible = false
+	_frozen_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_frozen_overlay)
+
+	_frozen_lbl = Label.new()
+	_frozen_lbl.text = "👁 TE ESTÁN MIRANDO — INMOVILIZADO"
+	_frozen_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_frozen_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_frozen_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_frozen_lbl.position = Vector2(-280, 112)
+	_frozen_lbl.size = Vector2(560, 48)
+	_frozen_lbl.add_theme_font_size_override("font_size", 24)
+	_frozen_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.88))
+	_frozen_lbl.add_theme_color_override("font_outline_color", Color(0.55, 0.0, 0.05))
+	_frozen_lbl.add_theme_constant_override("outline_size", 6)
+	_frozen_lbl.visible = false
+	add_child(_frozen_lbl)
+
+	# 2. Dynamic Crosshair
+	_crosshair = CrosshairOverlay.new()
+	_crosshair.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_crosshair)
+
+	# Hit text ("IMMORTAL!" / "HEADSHOT!") right below crosshair
+	_hit_text_lbl = Label.new()
+	_hit_text_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hit_text_lbl.set_anchors_preset(Control.PRESET_CENTER)
+	_hit_text_lbl.position = Vector2(-140, 26)
+	_hit_text_lbl.size = Vector2(280, 32)
+	_hit_text_lbl.add_theme_font_size_override("font_size", 16)
+	_hit_text_lbl.add_theme_constant_override("outline_size", 4)
+	_hit_text_lbl.visible = false
+	add_child(_hit_text_lbl)
+
+	# 3. Top Center Round / Timer / Role Bar
+	_top_panel = UiTheme.make_hud_box(Color(0.22, 0.34, 0.46, 0.85), 2)
+	_top_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_top_panel.position = Vector2(-235, 14)
+	_top_panel.custom_minimum_size = Vector2(470, 54)
+	add_child(_top_panel)
+
+	var top_hbox := HBoxContainer.new()
+	top_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	top_hbox.add_theme_constant_override("separation", 24)
+	_top_panel.add_child(top_hbox)
+
+	_top_round_lbl = Label.new()
+	_top_round_lbl.text = "RONDA 1 · META 5"
+	_top_round_lbl.add_theme_font_size_override("font_size", 13)
+	_top_round_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	top_hbox.add_child(_top_round_lbl)
+
+	_top_timer_lbl = Label.new()
+	_top_timer_lbl.text = "01:30"
+	_top_timer_lbl.add_theme_font_size_override("font_size", 24)
+	_top_timer_lbl.add_theme_color_override("font_color", Color(1.0, 0.96, 0.86))
+	top_hbox.add_child(_top_timer_lbl)
+
+	_top_role_lbl = Label.new()
+	_top_role_lbl.text = "PISTOLERO"
+	_top_role_lbl.add_theme_font_size_override("font_size", 14)
+	top_hbox.add_child(_top_role_lbl)
+
+	# 4. Top Right Live FPS Counter Pill + Killfeed below it
+	_fps_panel = UiTheme.make_hud_box(Color(0.18, 0.24, 0.34, 0.8), 1)
+	_fps_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_fps_panel.position = Vector2(-212, 14)
+	_fps_panel.custom_minimum_size = Vector2(196, 30)
+	add_child(_fps_panel)
+
+	_fps_lbl = Label.new()
+	_fps_lbl.text = "--- FPS · -- ms"
+	_fps_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_fps_lbl.add_theme_font_size_override("font_size", 12)
+	_fps_lbl.add_theme_color_override("font_color", Color(0.45, 0.96, 0.62))
+	_fps_panel.add_child(_fps_lbl)
+
+	_killfeed_vbox = VBoxContainer.new()
+	_killfeed_vbox.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_killfeed_vbox.position = Vector2(-380, 52)
+	_killfeed_vbox.size = Vector2(360, 180)
+	_killfeed_vbox.add_theme_constant_override("separation", 4)
+	_killfeed_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_killfeed_vbox)
+
+	# 5. Center Announcement Banner
+	_banner_panel = UiTheme.make_hud_box(UiTheme.COL_CRIMSON, 2)
+	_banner_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_banner_panel.position = Vector2(-310, -155)
+	_banner_panel.custom_minimum_size = Vector2(620, 88)
+	_banner_panel.visible = false
+	add_child(_banner_panel)
+
+	var banner_vbox := VBoxContainer.new()
+	banner_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_banner_panel.add_child(banner_vbox)
+
+	_banner_title = Label.new()
+	_banner_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner_title.add_theme_font_size_override("font_size", 24)
+	banner_vbox.add_child(_banner_title)
+
+	_banner_sub = Label.new()
+	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner_sub.add_theme_font_size_override("font_size", 14)
+	_banner_sub.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94))
+	banner_vbox.add_child(_banner_sub)
+
+	# 6. Bottom Left: HP + CS2 Bhop Speedometer
+	var bl_panel := UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
+	bl_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	bl_panel.position = Vector2(20, -118)
+	bl_panel.custom_minimum_size = Vector2(270, 98)
+	add_child(bl_panel)
+
+	var bl_vbox := VBoxContainer.new()
+	bl_vbox.add_theme_constant_override("separation", 6)
+	bl_panel.add_child(bl_vbox)
+
+	_hp_lbl = Label.new()
+	_hp_lbl.text = "HP  100"
+	_hp_lbl.add_theme_font_size_override("font_size", 24)
+	bl_vbox.add_child(_hp_lbl)
+
+	_speed_lbl = Label.new()
+	_speed_lbl.text = "BHOP VEL: 0 / 380 u/s"
+	_speed_lbl.add_theme_font_size_override("font_size", 13)
+	_speed_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	bl_vbox.add_child(_speed_lbl)
+
+	_speed_bar = ProgressBar.new()
+	_speed_bar.max_value = 1.0
+	_speed_bar.show_percentage = false
+	_speed_bar.custom_minimum_size = Vector2(236, 9)
+	var bar_bg := StyleBoxFlat.new()
+	bar_bg.bg_color = Color(0.08, 0.10, 0.14, 0.95)
+	bar_bg.set_corner_radius_all(3)
+	_speed_bar_fill = StyleBoxFlat.new()
+	_speed_bar_fill.bg_color = UiTheme.COL_CYAN
+	_speed_bar_fill.set_corner_radius_all(3)
+	_speed_bar.add_theme_stylebox_override("background", bar_bg)
+	_speed_bar.add_theme_stylebox_override("fill", _speed_bar_fill)
+	bl_vbox.add_child(_speed_bar)
+
+	# 7. Bottom Right: Ability Cooldown Pill + Ammo / Role Status
+	var ab_panel := UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
+	ab_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	ab_panel.position = Vector2(-280, -148)
+	ab_panel.custom_minimum_size = Vector2(260, 52)
+	add_child(ab_panel)
+
+	var ab_vbox := VBoxContainer.new()
+	ab_vbox.add_theme_constant_override("separation", 5)
+	ab_panel.add_child(ab_vbox)
+
+	_ability_lbl = Label.new()
+	_ability_lbl.text = "[E] HABILIDAD — LISTA"
+	_ability_lbl.add_theme_font_size_override("font_size", 12)
+	_ability_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	ab_vbox.add_child(_ability_lbl)
+
+	_ability_bar = ProgressBar.new()
+	_ability_bar.max_value = 1.0
+	_ability_bar.value = 1.0
+	_ability_bar.show_percentage = false
+	_ability_bar.custom_minimum_size = Vector2(236, 7)
+	var ab_bg := StyleBoxFlat.new()
+	ab_bg.bg_color = Color(0.08, 0.10, 0.14, 0.95)
+	ab_bg.set_corner_radius_all(3)
+	_ability_bar_fill = StyleBoxFlat.new()
+	_ability_bar_fill.bg_color = Color(0.42, 0.96, 0.78)
+	_ability_bar_fill.set_corner_radius_all(3)
+	_ability_bar.add_theme_stylebox_override("background", ab_bg)
+	_ability_bar.add_theme_stylebox_override("fill", _ability_bar_fill)
+	ab_vbox.add_child(_ability_bar)
+
+	# Tag Mode 2s Freeze / 2s Immunity Pill (Top Center below round bar)
+	_freeze_pill = UiTheme.make_hud_box(UiTheme.COL_AMBER, 2)
+	_freeze_pill.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_freeze_pill.position = Vector2(-170, 74)
+	_freeze_pill.custom_minimum_size = Vector2(340, 34)
+	_freeze_pill.visible = false
+	add_child(_freeze_pill)
+
+	_freeze_pill_lbl = Label.new()
+	_freeze_pill_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_freeze_pill_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_freeze_pill_lbl.add_theme_font_size_override("font_size", 13)
+	_freeze_pill.add_child(_freeze_pill_lbl)
+
+	# Special Mode Live Objective Pill (Beacons, Hot Potato, Cursed Hill, Blackout)
+	_mode_obj_panel = UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
+	_mode_obj_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_mode_obj_panel.position = Vector2(-235, 114)
+	_mode_obj_panel.custom_minimum_size = Vector2(470, 44)
+	_mode_obj_panel.visible = false
+	add_child(_mode_obj_panel)
+
+	var mo_v := VBoxContainer.new()
+	mo_v.add_theme_constant_override("separation", 4)
+	_mode_obj_panel.add_child(mo_v)
+
+	_mode_obj_lbl = Label.new()
+	_mode_obj_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_mode_obj_lbl.add_theme_font_size_override("font_size", 13)
+	_mode_obj_lbl.add_theme_color_override("font_color", Color(0.95, 0.96, 1.0))
+	mo_v.add_child(_mode_obj_lbl)
+
+	_mode_obj_bar = ProgressBar.new()
+	_mode_obj_bar.max_value = 1.0
+	_mode_obj_bar.value = 0.0
+	_mode_obj_bar.show_percentage = false
+	_mode_obj_bar.custom_minimum_size = Vector2(430, 6)
+	_mode_obj_bar.visible = false
+	mo_v.add_child(_mode_obj_bar)
+
+	# Spectator Banner (Bottom Center when dead)
+	_spectate_panel = UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
+	_spectate_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_spectate_panel.position = Vector2(-230, -86)
+	_spectate_panel.custom_minimum_size = Vector2(460, 48)
+	_spectate_panel.visible = false
+	add_child(_spectate_panel)
+
+	_spectate_lbl = Label.new()
+	_spectate_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_spectate_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_spectate_lbl.add_theme_font_size_override("font_size", 14)
+	_spectate_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	_spectate_panel.add_child(_spectate_lbl)
+
+	var br_panel := UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
+	br_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	br_panel.position = Vector2(-280, -88)
+	br_panel.custom_minimum_size = Vector2(260, 68)
+	add_child(br_panel)
+
+	_ammo_lbl = Label.new()
+	_ammo_lbl.text = "12 / ∞"
+	_ammo_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_ammo_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_ammo_lbl.add_theme_font_size_override("font_size", 26)
+	br_panel.add_child(_ammo_lbl)
+
+	# 8. Scoreboard (Tab)
+	_scoreboard_panel = UiTheme.make_hud_box(UiTheme.COL_AMBER, 2)
+	_scoreboard_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_scoreboard_panel.position = Vector2(-260, -150)
+	_scoreboard_panel.custom_minimum_size = Vector2(520, 230)
+	_scoreboard_panel.visible = false
+	add_child(_scoreboard_panel)
+
+	_scoreboard_vbox = VBoxContainer.new()
+	_scoreboard_vbox.add_theme_constant_override("separation", 8)
+	_scoreboard_panel.add_child(_scoreboard_vbox)
+
+	# 9. Redesigned Fullscreen Dimmed In-Game Pause Menu (Esc)
+	_build_pause_menu()
+
+
+func _build_pause_menu() -> void:
+	_pause_backdrop = ColorRect.new()
+	_pause_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pause_backdrop.color = Color(0.012, 0.015, 0.024, 0.78)
+	_pause_backdrop.visible = false
+	_pause_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_pause_backdrop)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pause_backdrop.add_child(center)
+
+	var pause_card := UiTheme.make_glass_card(UiTheme.COL_CRIMSON, 3, 26, 20)
+	pause_card.custom_minimum_size = Vector2(860, 535)
+	center.add_child(pause_card)
+
+	var root_v := VBoxContainer.new()
+	root_v.add_theme_constant_override("separation", 12)
+	pause_card.add_child(root_v)
+
+	# Header Row
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 12)
+	root_v.add_child(hdr)
+
+	var brand_bar := ColorRect.new()
+	brand_bar.color = UiTheme.COL_CRIMSON
+	brand_bar.custom_minimum_size = Vector2(4, 28)
+	brand_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hdr.add_child(brand_bar)
+
+	var p_title := Label.new()
+	p_title.text = "MENÚ DE PARTIDA"
+	p_title.add_theme_font_size_override("font_size", 20)
+	p_title.add_theme_color_override("font_color", UiTheme.COL_TEXT_MAIN)
+	hdr.add_child(p_title)
+
+	var ctx_pill := PanelContainer.new()
+	ctx_pill.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.06, 0.08, 0.13, 0.90), UiTheme.COL_CYAN_DARK, 6, 10, 4, 1))
+	hdr.add_child(ctx_pill)
+
+	_pause_context_lbl = Label.new()
+	_pause_context_lbl.text = "MIRAGE YARD · DUELO CLÁSICO"
+	_pause_context_lbl.add_theme_font_size_override("font_size", 11)
+	_pause_context_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN.lightened(0.18))
+	ctx_pill.add_child(_pause_context_lbl)
+
+	var hdr_sp := Control.new()
+	hdr_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(hdr_sp)
+
+	var fps_pill := PanelContainer.new()
+	fps_pill.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.05, 0.07, 0.10, 0.90), Color(0.20, 0.30, 0.42, 0.7), 6, 10, 4, 1))
+	hdr.add_child(fps_pill)
+
+	_pause_fps_lbl = Label.new()
+	_pause_fps_lbl.text = "--- FPS"
+	_pause_fps_lbl.add_theme_font_size_override("font_size", 12)
+	_pause_fps_lbl.add_theme_color_override("font_color", Color(0.45, 0.96, 0.62))
+	fps_pill.add_child(_pause_fps_lbl)
+
+	root_v.add_child(UiTheme.make_divider())
+
+	# 2-Column Body: Left = Tabbed (Gráficos/FPS | Controles/Teclas) | Right = Sens/FOV & Match Actions
+	var cols := HBoxContainer.new()
+	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cols.add_theme_constant_override("separation", 20)
+	root_v.add_child(cols)
+
+	# Left Column with Tab Switcher (Gráficos | Teclas)
+	var left_col := VBoxContainer.new()
+	left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_col.size_flags_stretch_ratio = 1.35
+	left_col.add_theme_constant_override("separation", 8)
+	cols.add_child(left_col)
+
+	var p_tabs := HBoxContainer.new()
+	p_tabs.add_theme_constant_override("separation", 6)
+	left_col.add_child(p_tabs)
+	var p_tab_gfx := Button.new()
+	p_tab_gfx.text = "GRÁFICOS Y FPS"
+	p_tab_gfx.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p_tab_gfx.custom_minimum_size = Vector2(0, 30)
+	p_tabs.add_child(p_tab_gfx)
+	var p_tab_keys := Button.new()
+	p_tab_keys.text = "TECLAS"
+	p_tab_keys.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p_tab_keys.custom_minimum_size = Vector2(0, 30)
+	p_tabs.add_child(p_tab_keys)
+
+	var p_gfx_box := VBoxContainer.new()
+	p_gfx_box.add_theme_constant_override("separation", 8)
+	left_col.add_child(p_gfx_box)
+	var vid_res := UiTheme.build_video_settings_section(p_gfx_box)
+	_pause_video_sync_cb = vid_res["sync"]
+
+	var p_keys_box := VBoxContainer.new()
+	p_keys_box.add_theme_constant_override("separation", 8)
+	p_keys_box.visible = false
+	left_col.add_child(p_keys_box)
+	var keys_res := UiTheme.build_controls_remapper_section(p_keys_box)
+	_pause_controls_sync_cb = keys_res["sync"]
+
+	var p_switch := func(idx: int) -> void:
+		p_gfx_box.visible = (idx == 0)
+		p_keys_box.visible = (idx == 1)
+		UiTheme.style_button(p_tab_gfx, "tab_active" if idx == 0 else "subtle", 12)
+		UiTheme.style_button(p_tab_keys, "tab_active" if idx == 1 else "subtle", 12)
+		if idx == 1 and _pause_controls_sync_cb.is_valid():
+			_pause_controls_sync_cb.call()
+	p_tab_gfx.pressed.connect(func() -> void: p_switch.call(0))
+	p_tab_keys.pressed.connect(func() -> void: p_switch.call(1))
+	p_switch.call(0)
+
+	# Vertical Divider
+	var vsep := ColorRect.new()
+	vsep.color = Color(0.18, 0.22, 0.30, 0.65)
+	vsep.custom_minimum_size = Vector2(1, 0)
+	vsep.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cols.add_child(vsep)
+
+	# Right Column: Controls + Action Buttons
+	var right_col := VBoxContainer.new()
+	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_col.add_theme_constant_override("separation", 10)
+	cols.add_child(right_col)
+
+	right_col.add_child(UiTheme.make_section_header("CONTROLES Y CÁMARA", UiTheme.COL_AMBER))
+
+	# Mouse Sensitivity
+	var s_row := HBoxContainer.new()
+	right_col.add_child(s_row)
+	var s_lbl := Label.new()
+	s_lbl.text = "Sensibilidad del ratón:"
+	s_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	s_lbl.add_theme_font_size_override("font_size", 13)
+	s_row.add_child(s_lbl)
+	_pause_sens_lbl = Label.new()
+	_pause_sens_lbl.text = "%.4f" % GameState.mouse_sensitivity
+	_pause_sens_lbl.add_theme_font_size_override("font_size", 13)
+	_pause_sens_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	s_row.add_child(_pause_sens_lbl)
+
+	_pause_sens_slider = HSlider.new()
+	_pause_sens_slider.min_value = 0.0005
+	_pause_sens_slider.max_value = 0.006
+	_pause_sens_slider.step = 0.0001
+	_pause_sens_slider.value = GameState.mouse_sensitivity
+	_pause_sens_slider.value_changed.connect(func(v: float) -> void:
+		GameState.mouse_sensitivity = v
+		_pause_sens_lbl.text = "%.4f" % v
+		GameState.save_user_settings()
+	)
+	right_col.add_child(_pause_sens_slider)
+
+	# Viewmodel FOV
+	var f_row := HBoxContainer.new()
+	right_col.add_child(f_row)
+	var f_lbl := Label.new()
+	f_lbl.text = "Viewmodel FOV:"
+	f_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	f_lbl.add_theme_font_size_override("font_size", 13)
+	f_row.add_child(f_lbl)
+	_pause_vfov_lbl = Label.new()
+	_pause_vfov_lbl.text = "%d°" % int(GameState.viewmodel_fov)
+	_pause_vfov_lbl.add_theme_font_size_override("font_size", 13)
+	_pause_vfov_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	f_row.add_child(_pause_vfov_lbl)
+
+	_pause_vfov_slider = HSlider.new()
+	_pause_vfov_slider.min_value = 54.0
+	_pause_vfov_slider.max_value = 78.0
+	_pause_vfov_slider.step = 1.0
+	_pause_vfov_slider.value = GameState.viewmodel_fov
+	_pause_vfov_slider.value_changed.connect(func(v: float) -> void:
+		GameState.viewmodel_fov = v
+		_pause_vfov_lbl.text = "%d°" % int(v)
+		GameState.save_user_settings()
+	)
+	right_col.add_child(_pause_vfov_slider)
+
+	var sp := Control.new()
+	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right_col.add_child(sp)
+
+	right_col.add_child(UiTheme.make_section_header("ACCIONES DE PARTIDA", UiTheme.COL_CRIMSON))
+
+	var resume_btn := Button.new()
+	resume_btn.text = "▶  CONTINUAR PARTIDA"
+	resume_btn.custom_minimum_size = Vector2(0, 46)
+	UiTheme.style_button(resume_btn, "play_gold", 15)
+	resume_btn.pressed.connect(func() -> void: resume_requested.emit())
+	right_col.add_child(resume_btn)
+
+	_rematch_btn = Button.new()
+	_rematch_btn.text = "REVANCHA"
+	_rematch_btn.custom_minimum_size = Vector2(0, 36)
+	UiTheme.style_button(_rematch_btn, "accent", 13)
+	_rematch_btn.pressed.connect(func() -> void: rematch_requested.emit())
+	right_col.add_child(_rematch_btn)
+
+	_lobby_btn = Button.new()
+	_lobby_btn.text = "VOLVER AL LOBBY"
+	_lobby_btn.custom_minimum_size = Vector2(0, 36)
+	UiTheme.style_button(_lobby_btn, "subtle", 13)
+	_lobby_btn.pressed.connect(func() -> void: return_to_lobby_requested.emit())
+	right_col.add_child(_lobby_btn)
+
+	var disc_btn := Button.new()
+	disc_btn.text = "SALIR AL MENÚ PRINCIPAL"
+	disc_btn.custom_minimum_size = Vector2(0, 36)
+	UiTheme.style_button(disc_btn, "danger", 13)
+	disc_btn.pressed.connect(func() -> void: disconnect_requested.emit())
+	right_col.add_child(disc_btn)
+
+
+func _process(delta: float) -> void:
+	# Update timer display only when the displayed second or round changes
+	var secs := int(ceil(GameState.phase_timer))
+	if secs != _last_timer_sec:
+		_last_timer_sec = secs
+		var mins := secs / 60
+		var rem := secs % 60
+		_top_timer_lbl.text = "%02d:%02d" % [mins, rem]
+		if GameState.is_last_shooter_alert:
+			_top_timer_lbl.add_theme_color_override("font_color", Color(1.0, 0.35, 0.2))
+		else:
+			_top_timer_lbl.add_theme_color_override("font_color", Color(1.0, 0.96, 0.86))
+	var r_num := maxi(1, GameState.current_round)
+	if r_num != _last_round_num:
+		_last_round_num = r_num
+		_top_round_lbl.text = "RONDA %d · META %d" % [r_num, GameState.rounds_to_win]
+
+	# Update live FPS + frametime readout every 0.2s
+	_fps_accum += delta
+	if _fps_accum >= 0.20:
+		_fps_accum = 0.0
+		var fps := Engine.get_frames_per_second()
+		var ms := (1000.0 / float(maxi(fps, 1)))
+		var fps_col := Color(0.45, 0.96, 0.62) if fps >= 90 else (UiTheme.COL_AMBER if fps >= 50 else UiTheme.COL_CRIMSON)
+		if _fps_lbl != null:
+			_fps_lbl.text = "%d FPS · %.1f ms" % [fps, ms]
+			_fps_lbl.add_theme_color_override("font_color", fps_col)
+		if _pause_fps_lbl != null and _pause_backdrop.visible:
+			var cap_s := "∞" if GameState.fps_limit == 0 else str(GameState.fps_limit)
+			_pause_fps_lbl.text = "%d FPS  |  CAP: %s  |  %s" % [fps, cap_s, "VSync ON" if GameState.vsync_enabled else "VSync OFF"]
+			_pause_fps_lbl.add_theme_color_override("font_color", fps_col)
+
+	if _banner_timer > 0.0 and GameState.current_phase != GameState.MatchPhase.MATCH_END:
+		_banner_timer -= delta
+		if _banner_timer <= 0.0:
+			_banner_panel.visible = false
+
+	if _hit_text_timer > 0.0:
+		_hit_text_timer -= delta
+		if _hit_text_timer <= 0.0:
+			_hit_text_lbl.visible = false
+
+	var show_tab := Input.is_action_pressed(&"scoreboard") and not _pause_backdrop.visible
+	_scoreboard_panel.visible = show_tab
+	if show_tab and not _scoreboard_was_visible:
+		_refresh_scoreboard()
+	_scoreboard_was_visible = show_tab
+
+
+func update_player_state(data: Dictionary) -> void:
+	var is_entity: bool = int(data.get("role", 0)) == GameState.Role.ENTITY
+	var is_frozen: bool = bool(data.get("is_frozen", false))
+	var is_alive: bool = bool(data.get("is_alive", true))
+	var is_downed: bool = bool(data.get("is_downed", false))
+	var flash_on: bool = bool(data.get("flashlight_on", true))
+
+	_crosshair.visible = is_alive and not is_downed and not _pause_backdrop.visible
+	_crosshair.is_entity = is_entity
+	_crosshair.is_frozen = is_frozen
+	_crosshair.spread_rad = float(data.get("spread_rad", 0.004))
+
+	_frozen_overlay.visible = is_entity and is_frozen and is_alive
+	_frozen_lbl.visible = is_entity and is_frozen and is_alive
+
+	var is_tag := GameState.is_chase_speed_mode()
+	var m := GameState.game_mode
+	var role_key := m * 4 + (1 if is_entity else 0)
+	if role_key != _last_role_key:
+		_last_role_key = role_key
+		if is_entity:
+			_top_role_lbl.text = "💣 ENTE · PATATA" if m == GameState.GameMode.HOT_POTATO else "👁 ENTE"
+			_top_role_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER if m == GameState.GameMode.HOT_POTATO else UiTheme.COL_CRIMSON.lightened(0.15))
+		else:
+			_top_role_lbl.text = "🏃 CORREDOR" if (is_tag or m == GameState.GameMode.COOP_BEACONS) else "🔫 PISTOLERO"
+			_top_role_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78) if (is_tag or m == GameState.GameMode.COOP_BEACONS) else UiTheme.COL_CYAN)
+
+	if is_entity:
+		var hp_k := "ENT"
+		if hp_k != _last_hp_key:
+			_last_hp_key = hp_k
+			_hp_lbl.text = "∞ INMORTAL"
+			_hp_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.2))
+		var ammo_k := "FRZ" if is_frozen else ("POT" if m == GameState.GameMode.HOT_POTATO else ("TAGM" if is_tag else "MEL"))
+		if ammo_k != _last_ammo_key:
+			_last_ammo_key = ammo_k
+			if is_frozen:
+				_ammo_lbl.text = "CONGELADO"
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.15))
+			elif m == GameState.GameMode.HOT_POTATO:
+				_ammo_lbl.text = "¡PASA LA PATATA!"
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			else:
+				_ammo_lbl.text = "¡PILLAR!" if is_tag else "CUERPO A CUERPO"
+				_ammo_lbl.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85))
+	else:
+		var hp: int = int(data.get("health", 100))
+		var hp_k := "DOWN" if is_downed else (("TAG_OK" if is_alive else "TAG_OUT") if is_tag else (str(hp) if is_alive else "DEAD"))
+		if hp_k != _last_hp_key:
+			_last_hp_key = hp_k
+			if is_downed:
+				_hp_lbl.text = "🆘 DERRIBADO · ESPERA REVIVE"
+				_hp_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			elif is_tag:
+				_hp_lbl.text = "CORREDOR ACTIVO" if is_alive else "PILLADO"
+				_hp_lbl.add_theme_color_override("font_color", Color(0.42, 0.98, 0.68) if is_alive else UiTheme.COL_CRIMSON.lightened(0.1))
+			else:
+				_hp_lbl.text = ("HP  %d" % hp) if is_alive else "ELIMINADO"
+				_hp_lbl.add_theme_color_override("font_color", Color(0.42, 0.98, 0.58) if hp > 40 else UiTheme.COL_CRIMSON.lightened(0.1))
+		var is_rel := bool(data.get("is_reloading", false))
+		var ammo_val := int(data.get("ammo", 12))
+		var fl_tag := ("_F1" if flash_on else "_F0") if m == GameState.GameMode.BLACKOUT else ""
+		var ammo_k := ("TAG_RUN_%d" % m) if is_tag else (("REL" if is_rel else str(ammo_val)) + fl_tag)
+		if ammo_k != _last_ammo_key:
+			_last_ammo_key = ammo_k
+			if m == GameState.GameMode.HOT_POTATO:
+				_ammo_lbl.text = "HUYE DE LA PATATA"
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			elif is_tag:
+				_ammo_lbl.text = "PILLA-PILLA · HUYE"
+				_ammo_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78))
+			elif is_rel:
+				_ammo_lbl.text = "RECARGANDO..."
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			elif m == GameState.GameMode.BLACKOUT:
+				_ammo_lbl.text = "%d / ∞  ·  %s" % [ammo_val, "🔦 ON" if flash_on else "🔦 OFF"]
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN if flash_on else UiTheme.COL_TEXT_SUB)
+			elif m == GameState.GameMode.ONE_BULLET:
+				_ammo_lbl.text = "★ %d / ∞" % ammo_val
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			else:
+				_ammo_lbl.text = "%d / ∞" % ammo_val
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_MAIN)
+
+	# Special Mode Live Objective Pill (Beacons, Hot Potato, Cursed Hill, Blackout)
+	if _mode_obj_panel != null:
+		if not GameState.mode_objective_text.is_empty():
+			_mode_obj_panel.visible = true
+			_mode_obj_lbl.text = GameState.mode_objective_text
+			if GameState.mode_objective_progress >= 0.0:
+				_mode_obj_bar.visible = true
+				_mode_obj_bar.value = clampf(GameState.mode_objective_progress, 0.0, 1.0)
+			else:
+				_mode_obj_bar.visible = false
+		else:
+			_mode_obj_panel.visible = false
+
+	# Active Ability Cooldown Pill (shows custom rebound key!)
+	var ab_key_str := GameState.get_action_key_label(&"use_ability").to_upper()
+	var ab_name: String = str(data.get("ability_name", "Habilidad"))
+	var ab_cd: float = float(data.get("ability_cd", 0.0))
+	var ab_max: float = maxf(float(data.get("ability_max_cd", 7.0)), 0.1)
+	var ab_tenths := int(ceil(ab_cd * 10.0))
+	var ab_key := "%s_%s_%d" % [ab_key_str, ab_name, ab_tenths]
+	if ab_key != _last_ability_key:
+		_last_ability_key = ab_key
+		if ab_cd <= 0.01:
+			_ability_lbl.text = "[%s] %s — LISTA" % [ab_key_str, ab_name.to_upper()]
+			_ability_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78))
+			_ability_bar.value = 1.0
+			_ability_bar_fill.bg_color = Color(0.42, 0.96, 0.78)
+		else:
+			_ability_lbl.text = "[%s] %s — %.1fs" % [ab_key_str, ab_name.to_upper(), ab_cd]
+			_ability_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			_ability_bar.value = clampf(1.0 - (ab_cd / ab_max), 0.0, 1.0)
+			_ability_bar_fill.bg_color = UiTheme.COL_AMBER
+
+	# Spectator banner when dead
+	var spec_name: String = str(data.get("spectating_name", ""))
+	if spec_name != _last_spectate_name:
+		_last_spectate_name = spec_name
+		if not spec_name.is_empty():
+			_spectate_panel.visible = true
+			_spectate_lbl.text = "👁 ESPECTEANDO A: %s  ·  Click / Espacio cambiar" % spec_name
+		else:
+			_spectate_panel.visible = false
+
+	# Tag Mode 2s Freeze / 2s Freeze-Immunity Pill
+	var tag_frz_rem: float = float(data.get("tag_freeze_rem", 0.0))
+	var tag_frz_cd: float = float(data.get("tag_freeze_cd", 0.0))
+	var fp_key := "N"
+	if is_tag and tag_frz_rem > 0.01:
+		fp_key = "F%d" % int(ceil(tag_frz_rem * 10.0))
+	elif is_tag and tag_frz_cd > 0.01:
+		fp_key = "C%d" % int(ceil(tag_frz_cd * 10.0))
+	if fp_key != _last_freeze_pill_key:
+		_last_freeze_pill_key = fp_key
+		if fp_key.begins_with("F"):
+			_freeze_pill.visible = true
+			_freeze_pill_lbl.text = "❄ ENTE CONGELADO POR MIRADA: %.1fs" % tag_frz_rem
+			_freeze_pill_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+		elif fp_key.begins_with("C"):
+			_freeze_pill.visible = true
+			_freeze_pill_lbl.text = "⚡ ENTE INMUNE A MIRADA: %.1fs" % tag_frz_cd
+			_freeze_pill_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+		else:
+			_freeze_pill.visible = false
+
+	# Subtle screen tint for Frost Slow / Shadow Cloak
+	var is_slowed: bool = bool(data.get("is_slowed", false))
+	var is_cloaked: bool = bool(data.get("is_cloaked", false))
+	if is_slowed:
+		_status_tint_rect.visible = true
+		_status_tint_rect.color = Color(0.18, 0.65, 1.0, 0.14)
+	elif is_cloaked:
+		_status_tint_rect.visible = true
+		_status_tint_rect.color = Color(0.55, 0.22, 0.95, 0.14)
+	else:
+		_status_tint_rect.visible = false
+
+	var speed_u: int = int(data.get("speed_units", 0))
+	var wj_tag: int = int(data.get("walljump_tag", 0))
+	if speed_u != _last_speed_u or wj_tag != _last_walljump_tag:
+		_last_speed_u = speed_u
+		_last_walljump_tag = wj_tag
+		var cap_u: int = int(data.get("speed_cap_units", 380))
+		if wj_tag == 2:
+			_speed_lbl.text = "WALLJUMP +BHOP  %d / %d" % [speed_u, cap_u]
+		elif wj_tag == 1:
+			_speed_lbl.text = "WALLJUMP  %d / %d u/s" % [speed_u, cap_u]
+		else:
+			_speed_lbl.text = "BHOP VEL: %d / %d u/s" % [speed_u, cap_u]
+		_speed_bar.value = float(data.get("speed_ratio", 0.0))
+		var bhop_glow_threshold: int = 345 if is_tag else (405 if is_entity else 265)
+		if wj_tag == 2:
+			_speed_lbl.add_theme_color_override("font_color", Color(0.45, 1.0, 0.80))
+			_speed_bar_fill.bg_color = Color(0.45, 1.0, 0.80)
+		elif speed_u > bhop_glow_threshold:
+			_speed_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			_speed_bar_fill.bg_color = UiTheme.COL_AMBER
+		else:
+			_speed_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+			_speed_bar_fill.bg_color = UiTheme.COL_CRIMSON if is_entity else UiTheme.COL_CYAN
+
+
+func reset_hud_overlays() -> void:
+	if _frozen_overlay != null:
+		_frozen_overlay.visible = false
+	if _frozen_lbl != null:
+		_frozen_lbl.visible = false
+	if _freeze_pill != null:
+		_freeze_pill.visible = false
+	if _mode_obj_panel != null:
+		_mode_obj_panel.visible = false
+	if _spectate_panel != null:
+		_spectate_panel.visible = false
+	if _status_tint_rect != null:
+		_status_tint_rect.visible = false
+	if _banner_panel != null:
+		_banner_panel.visible = false
+	_banner_timer = 0.0
+	_last_round_num = -1
+	_last_timer_sec = -1
+	_last_role_key = -1
+	_last_hp_key = ""
+	_last_ammo_key = ""
+	_last_ability_key = ""
+	_last_freeze_pill_key = ""
+	_last_spectate_name = ""
+
+
+func show_banner(title: String, subtitle: String, color: Color) -> void:
+	_banner_title.text = title
+	_banner_title.add_theme_color_override("font_color", color)
+	_banner_sub.text = subtitle
+	_banner_panel.visible = true
+	_banner_timer = 3.5
+
+
+func push_killfeed(text: String, color: Color) -> void:
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl.add_theme_font_size_override("font_size", 14)
+	lbl.add_theme_color_override("font_color", color)
+	lbl.add_theme_constant_override("outline_size", 4)
+	_killfeed_vbox.add_child(lbl)
+	# IMPORTANT: remove_child() immediately decrements get_child_count() so this loop NEVER hangs!
+	while _killfeed_vbox.get_child_count() > 4:
+		var oldest := _killfeed_vbox.get_child(0)
+		_killfeed_vbox.remove_child(oldest)
+		oldest.queue_free()
+	var tw := lbl.create_tween()
+	tw.tween_interval(5.0)
+	tw.tween_property(lbl, "modulate:a", 0.0, 0.6)
+	tw.tween_callback(lbl.queue_free)
+
+
+func show_hit_feedback(hit_type: String, damage: int = 0, hit_world_pos: Vector3 = Vector3.ZERO) -> void:
+	_crosshair.hit_is_crit = (hit_type == "headshot" or hit_type == "melee")
+	_crosshair.hit_max_timer = 0.28 if _crosshair.hit_is_crit else 0.22
+	_crosshair.hit_timer = _crosshair.hit_max_timer
+	_hit_text_timer = 0.65
+
+	match hit_type:
+		"headshot":
+			_crosshair.hit_color = Color(1.0, 0.82, 0.14)
+			_hit_text_lbl.text = "HEADSHOT! -%d" % damage
+			_hit_text_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.18))
+			_hit_text_lbl.visible = true
+			_spawn_damage_popup(str(damage), Color(1.0, 0.86, 0.12), 40, hit_world_pos, true)
+		"immortal":
+			_crosshair.hit_color = Color(0.88, 0.35, 1.0)
+			_hit_text_lbl.text = "INMORTAL"
+			_hit_text_lbl.add_theme_color_override("font_color", Color(0.92, 0.48, 1.0))
+			_hit_text_lbl.visible = true
+			_spawn_damage_popup("0", Color(0.88, 0.42, 1.0), 26, hit_world_pos, false)
+		"melee":
+			_crosshair.hit_color = Color(1.0, 0.15, 0.25)
+			_hit_text_lbl.text = "ELIMINADO"
+			_hit_text_lbl.add_theme_color_override("font_color", Color(1.0, 0.25, 0.3))
+			_hit_text_lbl.visible = true
+			_spawn_damage_popup("☠ %d" % damage, Color(1.0, 0.2, 0.25), 38, hit_world_pos, true)
+		_:
+			_crosshair.hit_color = Color(0.96, 0.98, 1.0)
+			_hit_text_lbl.text = "-%d" % damage
+			_hit_text_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
+			_hit_text_lbl.visible = true
+			_spawn_damage_popup(str(damage), Color(0.96, 0.98, 1.0), 28, hit_world_pos, false)
+
+
+func _spawn_damage_popup(text_val: String, color: Color, font_sz: int, world_pos: Vector3, is_crit: bool) -> void:
+	var screen_pos := size * 0.5 + Vector2(randf_range(-16.0, 16.0), -26.0)
+	var cam := get_viewport().get_camera_3d()
+	if cam != null and world_pos != Vector3.ZERO and not cam.is_position_behind(world_pos):
+		screen_pos = cam.unproject_position(world_pos)
+
+	var popup := FloatingDamagePopup.new()
+	popup.text = text_val
+	popup.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	popup.add_theme_font_size_override("font_size", font_sz)
+	popup.add_theme_color_override("font_color", color)
+	popup.add_theme_color_override("font_outline_color", Color(0.05, 0.05, 0.08, 0.95))
+	popup.add_theme_constant_override("outline_size", 8 if is_crit else 6)
+	popup.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	popup.position = screen_pos + Vector2(-28.0, -34.0)
+	popup.pivot_offset = Vector2(28.0, 18.0)
+	popup.vel = Vector2(randf_range(-48.0, 48.0), -135.0 if is_crit else -110.0)
+	popup.max_life = 0.95 if is_crit else 0.78
+	popup.life = popup.max_life
+	popup.base_scale = 1.1 if is_crit else 1.0
+	add_child(popup)
+
+
+func set_pause_visible(show_pause: bool) -> void:
+	_pause_backdrop.visible = show_pause
+	if show_pause:
+		_on_video_settings_changed()
+		var is_host := NetworkManager.is_host()
+		_rematch_btn.visible = is_host
+		_lobby_btn.visible = is_host
+		if _pause_context_lbl != null:
+			var m_idx := clampi(GameState.selected_map_id, 0, ArenaBuilder.MAPS.size() - 1)
+			var m_name := str(ArenaBuilder.MAPS[m_idx]["name"]).to_upper()
+			var mode_s := GameState.get_mode_name().to_upper()
+			_pause_context_lbl.text = "%s  ·  %s" % [m_name, mode_s]
+
+
+func is_pause_visible() -> bool:
+	return _pause_backdrop.visible
+
+
+func _refresh_scoreboard() -> void:
+	for child in _scoreboard_vbox.get_children():
+		_scoreboard_vbox.remove_child(child)
+		child.queue_free()
+
+	var header := Label.new()
+	if GameState.does_entity_win_at_five():
+		header.text = "MARCADOR — PISTOLEROS: %d · ENTE: %d" % [GameState.rounds_to_win, GameState.ENTITY_ROUNDS_TO_WIN]
+	else:
+		header.text = "MARCADOR — META: %d RONDAS" % GameState.rounds_to_win
+	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	header.add_theme_font_size_override("font_size", 15)
+	header.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	_scoreboard_vbox.add_child(header)
+	_scoreboard_vbox.add_child(UiTheme.make_divider())
+
+	var peer_ids: Array = NetworkManager.players.keys()
+	peer_ids.sort_custom(func(a: int, b: int) -> bool:
+		return int(NetworkManager.players[a].get("score", 0)) > int(NetworkManager.players[b].get("score", 0))
+	)
+
+	for pid_var in peer_ids:
+		var pid: int = int(pid_var)
+		var info: Dictionary = NetworkManager.players[pid]
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.075, 0.085, 0.12, 0.9), Color(0.18, 0.22, 0.30, 0.8), 5, 12, 6, 1))
+		_scoreboard_vbox.add_child(card)
+
+		var row := HBoxContainer.new()
+		card.add_child(row)
+
+		var name_l := Label.new()
+		name_l.text = str(info.get("name", "Jugador"))
+		name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(name_l)
+
+		var role_l := Label.new()
+		var r: int = int(info.get("role", 0))
+		role_l.text = GameState.role_to_label(r)
+		role_l.custom_minimum_size = Vector2(115, 0)
+		role_l.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.2) if r == GameState.Role.ENTITY else UiTheme.COL_CYAN)
+		row.add_child(role_l)
+
+		var score_l := Label.new()
+		var goal := GameState.ENTITY_ROUNDS_TO_WIN if (GameState.does_entity_win_at_five() and r == GameState.Role.ENTITY) else GameState.rounds_to_win
+		score_l.text = "%d / %d" % [int(info.get("score", 0)), goal]
+		score_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		score_l.custom_minimum_size = Vector2(70, 0)
+		row.add_child(score_l)

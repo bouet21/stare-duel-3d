@@ -1,0 +1,461 @@
+extends Node
+
+signal video_settings_changed
+signal controls_changed
+
+enum Role {
+	SHOOTER = 0,
+	ENTITY = 1,
+}
+
+enum GameMode {
+	CLASSIC_DUEL = 0,
+	TAG_PILLA = 1,
+	HOT_POTATO = 2,
+	COOP_BEACONS = 3,
+	BLACKOUT = 4,
+	ONE_BULLET = 5,
+	CURSED_HILL = 6,
+}
+
+const MODE_NAMES: Array[String] = [
+	"Duelo Clásico",
+	"Pilla-Pilla",
+	"Patata Caliente",
+	"Cooperativo: Balizas",
+	"Apagón",
+	"Una Bala",
+	"Zona Maldita",
+]
+
+enum MatchPhase {
+	LOBBY = 0,
+	FREEZE_TIME = 1,
+	LIVE = 2,
+	ROUND_END = 3,
+	MATCH_END = 4,
+}
+
+enum EntitySelectMode {
+	RANDOM_EACH_ROUND = 0,
+	HOST_CHOSEN = 1,
+}
+
+enum TransportMode {
+	NONE = 0,
+	ENET_LOCAL = 1,
+	STEAM = 2,
+	SOLO_PRACTICE = 3,
+}
+
+const SETTINGS_PATH: String = "user://settings.cfg"
+const MAX_PLAYERS: int = 3
+const ENTITY_ROUNDS_TO_WIN: int = 5
+const FREEZE_TIME_SECONDS: float = 3.0
+const ROUND_TIME_SECONDS: float = 90.0
+const TAG_ROUND_TIME_SECONDS: float = 75.0
+const HOT_POTATO_TIME_SECONDS: float = 40.0
+const COOP_BEACONS_TIME_SECONDS: float = 120.0
+const COOP_BEACONS_TOTAL: int = 5
+const COOP_BEACON_CHARGE_TIME: float = 3.0
+const COOP_REVIVE_TIME: float = 2.0
+const CURSED_HILL_GOAL_SECONDS: float = 25.0
+const CURSED_HILL_ROTATE_SECONDS: float = 20.0
+const LAST_SHOOTER_TIME_CAP: float = 25.0
+const ROUND_END_DELAY: float = 4.0
+const TAG_FREEZE_DURATION: float = 2.0
+const TAG_FREEZE_COOLDOWN: float = 2.0
+
+# CS2-style unit conversion for HUD speedometer (1m/s * 40 = ~250 u/s run speed)
+const SPEED_DISPLAY_MULTIPLIER: float = 40.0
+
+# Local user preferences (persisted in user://settings.cfg)
+var mouse_sensitivity: float = 0.0022
+var viewmodel_fov: float = 62.0
+var weapon_printstream_skin: bool = false
+var saved_shooter_skin: int = 0
+var saved_entity_skin: int = 0
+var saved_glove_skin: int = 0
+
+# Video & performance preferences (0 = Unlimited FPS)
+var fps_limit: int = 0
+var vsync_enabled: bool = false
+var show_fps_counter: bool = true
+var fullscreen_enabled: bool = false
+# Graphics quality preferences (for running smoothly on any PC!)
+var graphics_preset: int = 2 # 0 = Bajo, 1 = Medio, 2 = Alto, 3 = Personalizado
+var msaa_mode: int = 1       # 0 = OFF, 1 = 2x, 2 = 4x
+var render_scale: float = 1.0 # 0.65, 0.75, 0.85, 1.0
+var shadows_enabled: bool = true
+var glow_enabled: bool = true
+
+const REBINDABLE_ACTIONS: Array[Dictionary] = [
+	{"action": &"move_forward", "label": "Avanzar", "type": "key", "default": KEY_W},
+	{"action": &"move_back", "label": "Retroceder", "type": "key", "default": KEY_S},
+	{"action": &"move_left", "label": "Izquierda", "type": "key", "default": KEY_A},
+	{"action": &"move_right", "label": "Derecha", "type": "key", "default": KEY_D},
+	{"action": &"jump", "label": "Saltar / Bhop", "type": "key", "default": KEY_SPACE},
+	{"action": &"crouch", "label": "Agacharse", "type": "key", "default": KEY_CTRL},
+	{"action": &"fire", "label": "Disparar / Pillar", "type": "mouse", "default": MOUSE_BUTTON_LEFT},
+	{"action": &"reload", "label": "Recargar", "type": "key", "default": KEY_R},
+	{"action": &"use_ability", "label": "Habilidad", "type": "key", "default": KEY_E},
+	{"action": &"toggle_flashlight", "label": "Linterna", "type": "mouse", "default": MOUSE_BUTTON_RIGHT},
+	{"action": &"scoreboard", "label": "Marcador", "type": "key", "default": KEY_TAB},
+]
+
+# Match configuration (set by host, synced to clients)
+var game_mode: int = GameMode.CLASSIC_DUEL
+var rounds_to_win: int = 5
+var entity_select_mode: int = EntitySelectMode.RANDOM_EACH_ROUND
+var chosen_entity_peer_id: int = 0
+var selected_map_id: int = 0
+
+# Live match state
+var current_phase: int = MatchPhase.LOBBY
+var current_round: int = 0
+var phase_timer: float = 0.0
+var is_last_shooter_alert: bool = false
+var tag_freeze_remaining: float = 0.0
+var tag_freeze_cooldown: float = 0.0
+var mode_objective_text: String = ""
+var mode_objective_progress: float = -1.0
+var blackout_xray_on: bool = true
+
+
+func _ready() -> void:
+	_setup_input_actions()
+	load_user_settings()
+	apply_video_settings()
+
+
+func load_user_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) != OK:
+		return
+	mouse_sensitivity = clampf(float(cfg.get_value("controls", "mouse_sensitivity", mouse_sensitivity)), 0.0005, 0.006)
+	viewmodel_fov = clampf(float(cfg.get_value("controls", "viewmodel_fov", viewmodel_fov)), 54.0, 78.0)
+	weapon_printstream_skin = bool(cfg.get_value("loadout", "weapon_printstream_skin", weapon_printstream_skin))
+	saved_shooter_skin = clampi(int(cfg.get_value("loadout", "shooter_skin", 0)), 0, 7)
+	saved_entity_skin = clampi(int(cfg.get_value("loadout", "entity_skin", 0)), 0, 7)
+	saved_glove_skin = clampi(int(cfg.get_value("loadout", "glove_skin", 0)), 0, 7)
+	fps_limit = clampi(int(cfg.get_value("video", "fps_limit", 0)), 0, 1000)
+	vsync_enabled = bool(cfg.get_value("video", "vsync_enabled", false))
+	show_fps_counter = bool(cfg.get_value("video", "show_fps_counter", true))
+	fullscreen_enabled = bool(cfg.get_value("video", "fullscreen_enabled", false))
+	graphics_preset = clampi(int(cfg.get_value("graphics", "preset", 2)), 0, 3)
+	msaa_mode = clampi(int(cfg.get_value("graphics", "msaa_mode", 1)), 0, 2)
+	render_scale = clampf(float(cfg.get_value("graphics", "render_scale", 1.0)), 0.55, 1.0)
+	shadows_enabled = bool(cfg.get_value("graphics", "shadows_enabled", true))
+	glow_enabled = bool(cfg.get_value("graphics", "glow_enabled", true))
+
+	# Restore saved custom keybinds
+	for spec in REBINDABLE_ACTIONS:
+		var act: StringName = spec["action"]
+		var k_key := str(act)
+		if cfg.has_section_key("keybinds", k_key):
+			var raw: String = str(cfg.get_value("keybinds", k_key, ""))
+			var parts := raw.split(":")
+			if parts.size() == 2 and parts[1].is_valid_int():
+				var code := int(parts[1])
+				var ev: InputEvent = null
+				if parts[0] == "key":
+					var kev := InputEventKey.new()
+					kev.physical_keycode = code as Key
+					ev = kev
+				elif parts[0] == "mouse":
+					var mev := InputEventMouseButton.new()
+					mev.button_index = code as MouseButton
+					ev = mev
+				if ev != null:
+					_apply_primary_bind(act, ev)
+
+
+func save_user_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("controls", "mouse_sensitivity", mouse_sensitivity)
+	cfg.set_value("controls", "viewmodel_fov", viewmodel_fov)
+	cfg.set_value("loadout", "weapon_printstream_skin", weapon_printstream_skin)
+	cfg.set_value("loadout", "shooter_skin", saved_shooter_skin)
+	cfg.set_value("loadout", "entity_skin", saved_entity_skin)
+	cfg.set_value("loadout", "glove_skin", saved_glove_skin)
+	cfg.set_value("video", "fps_limit", fps_limit)
+	cfg.set_value("video", "vsync_enabled", vsync_enabled)
+	cfg.set_value("video", "show_fps_counter", show_fps_counter)
+	cfg.set_value("video", "fullscreen_enabled", fullscreen_enabled)
+	cfg.set_value("graphics", "preset", graphics_preset)
+	cfg.set_value("graphics", "msaa_mode", msaa_mode)
+	cfg.set_value("graphics", "render_scale", render_scale)
+	cfg.set_value("graphics", "shadows_enabled", shadows_enabled)
+	cfg.set_value("graphics", "glow_enabled", glow_enabled)
+
+	for spec in REBINDABLE_ACTIONS:
+		var act: StringName = spec["action"]
+		var ev := get_primary_action_event(act)
+		if ev is InputEventKey:
+			var kc: int = int((ev as InputEventKey).physical_keycode)
+			if kc == 0:
+				kc = int((ev as InputEventKey).keycode)
+			cfg.set_value("keybinds", str(act), "key:%d" % kc)
+		elif ev is InputEventMouseButton:
+			cfg.set_value("keybinds", str(act), "mouse:%d" % int((ev as InputEventMouseButton).button_index))
+	cfg.save(SETTINGS_PATH)
+
+
+func apply_video_settings() -> void:
+	# 0 = completely uncapped FPS; any positive integer caps Engine.max_fps internally
+	Engine.max_fps = maxi(0, fps_limit)
+
+	var vp := get_viewport()
+	if vp != null:
+		var msaa_enum := Viewport.MSAA_DISABLED
+		if msaa_mode == 1:
+			msaa_enum = Viewport.MSAA_2X
+		elif msaa_mode >= 2:
+			msaa_enum = Viewport.MSAA_4X
+		vp.msaa_3d = msaa_enum
+		vp.scaling_3d_scale = clampf(render_scale, 0.55, 1.0)
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+
+	if DisplayServer.get_name() != "headless":
+		var mode := DisplayServer.VSYNC_ENABLED if vsync_enabled else DisplayServer.VSYNC_DISABLED
+		DisplayServer.window_set_vsync_mode(mode)
+		var target_win_mode := DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen_enabled else DisplayServer.WINDOW_MODE_WINDOWED
+		if DisplayServer.window_get_mode() != target_win_mode:
+			DisplayServer.window_set_mode(target_win_mode)
+
+	video_settings_changed.emit()
+
+
+func set_graphics_preset(preset_idx: int) -> void:
+	graphics_preset = clampi(preset_idx, 0, 2)
+	match graphics_preset:
+		0: # Bajo (PC humilde / máximos FPS)
+			msaa_mode = 0
+			render_scale = 0.70
+			shadows_enabled = false
+			glow_enabled = false
+		1: # Medio (Equilibrado)
+			msaa_mode = 1
+			render_scale = 0.85
+			shadows_enabled = true
+			glow_enabled = false
+		2: # Alto (Máxima calidad)
+			msaa_mode = 2
+			render_scale = 1.0
+			shadows_enabled = true
+			glow_enabled = true
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_msaa_mode(mode_idx: int) -> void:
+	msaa_mode = clampi(mode_idx, 0, 2)
+	graphics_preset = 3
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_render_scale(scale_val: float) -> void:
+	render_scale = clampf(scale_val, 0.55, 1.0)
+	graphics_preset = 3
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_shadows_enabled(enabled: bool) -> void:
+	shadows_enabled = enabled
+	graphics_preset = 3
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_glow_enabled(enabled: bool) -> void:
+	glow_enabled = enabled
+	graphics_preset = 3
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_fps_limit(new_limit: int) -> void:
+	fps_limit = 0 if new_limit <= 0 else clampi(new_limit, 30, 500)
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_vsync_enabled(enabled: bool) -> void:
+	vsync_enabled = enabled
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_show_fps_counter(enabled: bool) -> void:
+	show_fps_counter = enabled
+	video_settings_changed.emit()
+	save_user_settings()
+
+
+func set_fullscreen_enabled(enabled: bool) -> void:
+	fullscreen_enabled = enabled
+	apply_video_settings()
+	save_user_settings()
+
+
+func _setup_input_actions() -> void:
+	_ensure_key_action(&"move_forward", [KEY_W])
+	_ensure_key_action(&"move_back", [KEY_S])
+	_ensure_key_action(&"move_left", [KEY_A])
+	_ensure_key_action(&"move_right", [KEY_D])
+	_ensure_key_action(&"jump", [KEY_SPACE])
+	_ensure_mouse_action(&"jump", [MOUSE_BUTTON_WHEEL_DOWN])
+	_ensure_key_action(&"crouch", [KEY_CTRL])
+	_ensure_mouse_action(&"fire", [MOUSE_BUTTON_LEFT])
+	_ensure_key_action(&"reload", [KEY_R])
+	_ensure_key_action(&"use_ability", [KEY_E, KEY_Q])
+	_ensure_mouse_action(&"toggle_flashlight", [MOUSE_BUTTON_RIGHT])
+	_ensure_key_action(&"toggle_flashlight", [KEY_L])
+	_ensure_key_action(&"scoreboard", [KEY_TAB])
+	_ensure_key_action(&"pause_menu", [KEY_ESCAPE])
+	_ensure_key_action(&"debug_toggle_role", [KEY_F])
+
+
+func _ensure_key_action(action_name: StringName, keys: Array[Key]) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for key in keys:
+		var ev := InputEventKey.new()
+		ev.physical_keycode = key
+		if not _action_has_event(action_name, ev):
+			InputMap.action_add_event(action_name, ev)
+
+
+func _ensure_mouse_action(action_name: StringName, buttons: Array[MouseButton]) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for btn in buttons:
+		var ev := InputEventMouseButton.new()
+		ev.button_index = btn
+		if not _action_has_event(action_name, ev):
+			InputMap.action_add_event(action_name, ev)
+
+
+func _action_has_event(action_name: StringName, target: InputEvent) -> bool:
+	for existing in InputMap.action_get_events(action_name):
+		if existing.is_match(target):
+			return true
+	return false
+
+
+func _apply_primary_bind(action_name: StringName, new_event: InputEvent) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	InputMap.action_erase_events(action_name)
+	InputMap.action_add_event(action_name, new_event)
+	# Always preserve mouse-wheel-down secondary bhop bind for jump!
+	if action_name == &"jump":
+		var wheel_ev := InputEventMouseButton.new()
+		wheel_ev.button_index = MOUSE_BUTTON_WHEEL_DOWN
+		if not _action_has_event(action_name, wheel_ev):
+			InputMap.action_add_event(action_name, wheel_ev)
+	elif action_name == &"toggle_flashlight":
+		var l_ev := InputEventKey.new()
+		l_ev.physical_keycode = KEY_L
+		if not _action_has_event(action_name, l_ev):
+			InputMap.action_add_event(action_name, l_ev)
+
+
+func rebind_action_event(action_name: StringName, raw_event: InputEvent) -> bool:
+	var clean_ev: InputEvent = null
+	if raw_event is InputEventKey:
+		var kev := raw_event as InputEventKey
+		var kc := kev.physical_keycode if kev.physical_keycode != KEY_NONE else kev.keycode
+		if kc == KEY_NONE or kc == KEY_ESCAPE:
+			return false
+		var copy_k := InputEventKey.new()
+		copy_k.physical_keycode = kc
+		clean_ev = copy_k
+	elif raw_event is InputEventMouseButton:
+		var mev := raw_event as InputEventMouseButton
+		var copy_m := InputEventMouseButton.new()
+		copy_m.button_index = mev.button_index
+		clean_ev = copy_m
+	else:
+		return false
+	_apply_primary_bind(action_name, clean_ev)
+	save_user_settings()
+	controls_changed.emit()
+	return true
+
+
+func reset_default_keybinds() -> void:
+	for spec in REBINDABLE_ACTIONS:
+		var act: StringName = spec["action"]
+		if str(spec["type"]) == "mouse":
+			var mev := InputEventMouseButton.new()
+			mev.button_index = int(spec["default"]) as MouseButton
+			_apply_primary_bind(act, mev)
+		else:
+			var kev := InputEventKey.new()
+			kev.physical_keycode = int(spec["default"]) as Key
+			_apply_primary_bind(act, kev)
+	save_user_settings()
+	controls_changed.emit()
+
+
+func get_primary_action_event(action_name: StringName) -> InputEvent:
+	if not InputMap.has_action(action_name):
+		return null
+	var evs := InputMap.action_get_events(action_name)
+	if evs.is_empty():
+		return null
+	return evs[0]
+
+
+func get_action_key_label(action_name: StringName) -> String:
+	var ev := get_primary_action_event(action_name)
+	if ev == null:
+		return "---"
+	if ev is InputEventKey:
+		var kev := ev as InputEventKey
+		var kc := kev.physical_keycode if kev.physical_keycode != KEY_NONE else kev.keycode
+		match kc:
+			KEY_SPACE: return "Espacio"
+			KEY_CTRL: return "Ctrl"
+			KEY_SHIFT: return "Shift"
+			KEY_ALT: return "Alt"
+			KEY_TAB: return "Tab"
+			_: return OS.get_keycode_string(kc)
+	if ev is InputEventMouseButton:
+		match (ev as InputEventMouseButton).button_index:
+			MOUSE_BUTTON_LEFT: return "Click Izq"
+			MOUSE_BUTTON_RIGHT: return "Click Der"
+			MOUSE_BUTTON_MIDDLE: return "Click Rueda"
+			MOUSE_BUTTON_WHEEL_UP: return "Rueda Arriba"
+			MOUSE_BUTTON_WHEEL_DOWN: return "Rueda Abajo"
+			MOUSE_BUTTON_XBUTTON1: return "Ratón Lateral 1"
+			MOUSE_BUTTON_XBUTTON2: return "Ratón Lateral 2"
+			_: return "Ratón %d" % int((ev as InputEventMouseButton).button_index)
+	return ev.as_text()
+
+
+func get_mode_name(mode_id: int = -1) -> String:
+	var idx := game_mode if mode_id < 0 else mode_id
+	return MODE_NAMES[clampi(idx, 0, MODE_NAMES.size() - 1)]
+
+
+func is_chase_speed_mode(mode_id: int = -1) -> bool:
+	var m := game_mode if mode_id < 0 else mode_id
+	return m == GameMode.TAG_PILLA or m == GameMode.HOT_POTATO
+
+
+func does_entity_win_at_five(mode_id: int = -1) -> bool:
+	var m := game_mode if mode_id < 0 else mode_id
+	return m == GameMode.CLASSIC_DUEL or m == GameMode.BLACKOUT or m == GameMode.ONE_BULLET or m == GameMode.CURSED_HILL
+
+
+func is_no_shoot_mode(mode_id: int = -1) -> bool:
+	var m := game_mode if mode_id < 0 else mode_id
+	return m == GameMode.TAG_PILLA or m == GameMode.HOT_POTATO
+
+
+func role_to_label(role: int) -> String:
+	return "EL ENTE" if role == Role.ENTITY else "PISTOLERO"

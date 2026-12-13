@@ -1,0 +1,20 @@
+# Godot 4 cache & temporary files
+.godot/
+*.translation
+*.tmp
+
+# Compiled builds (distributed via GitHub Releases)
+build/
+
+# Large raw archives & unused legacy prototype models
+*.rar
+*.zip
+*.7z
+assets/models/soldier*
+assets/models/xbot*
+assets/models/viewmodel/first-person-arm-hand-fingerless-gloves/
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+*.log

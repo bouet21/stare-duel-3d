@@ -1,0 +1,484 @@
+extends Node
+
+signal players_updated
+signal settings_updated
+signal status_message(text: String)
+signal connection_succeeded
+signal connection_failed(reason: String)
+signal match_start_requested
+signal return_to_lobby_requested
+signal steam_lobby_ready(lobby_id: int)
+
+const DEFAULT_PORT: int = 7777
+const STEAM_TEST_APP_ID: int = 480 # Spacewar AppID for testing GodotSteam
+
+var transport_mode: int = GameState.TransportMode.NONE
+var local_player_name: String = "Jugador"
+var local_shooter_skin: int = 0
+var local_entity_skin: int = 0
+var local_glove_skin: int = 0
+
+# peer_id (int) -> { "name": String, "steam_id": int, "score": int, "role": int, "shooter_skin": int, "entity_skin": int, "glove_skin": int }
+var players: Dictionary = {}
+
+# Steam runtime bridge (zero compile errors even when GodotSteam GDExtension is not yet installed)
+var steam_available: bool = false
+var steam_peer_available: bool = false
+var steam_initialized: bool = false
+var steam_id: int = 0
+var steam_lobby_id: int = 0
+var _steam_singleton: Object = null
+
+
+func _ready() -> void:
+	local_player_name = "Player_%d" % (randi() % 900 + 100)
+	local_shooter_skin = clampi(GameState.saved_shooter_skin, 0, CharacterCatalog.SHOOTER_SKINS.size() - 1)
+	local_entity_skin = clampi(GameState.saved_entity_skin, 0, CharacterCatalog.ENTITY_SKINS.size() - 1)
+	local_glove_skin = clampi(GameState.saved_glove_skin, 0, CharacterCatalog.GLOVE_SKINS.size() - 1)
+	_detect_and_init_steam()
+
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected_to_server)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
+
+
+func _process(_delta: float) -> void:
+	if steam_initialized and _steam_singleton != null:
+		_steam_singleton.call("run_callbacks")
+
+
+func _detect_and_init_steam() -> void:
+	steam_available = Engine.has_singleton("Steam")
+	steam_peer_available = ClassDB.class_exists(&"SteamMultiplayerPeer")
+
+	if not steam_available:
+		return
+
+	_steam_singleton = Engine.get_singleton("Steam")
+	if _steam_singleton == null:
+		steam_available = false
+		return
+
+	var init_result: Variant
+	if _steam_singleton.has_method("steamInitEx"):
+		init_result = _steam_singleton.call("steamInitEx", STEAM_TEST_APP_ID, false)
+	elif _steam_singleton.has_method("steamInit"):
+		init_result = _steam_singleton.call("steamInit", STEAM_TEST_APP_ID)
+	else:
+		return
+
+	var init_ok: bool = false
+	if init_result is Dictionary:
+		var status_code: int = int(init_result.get("status", -1))
+		# GodotSteam steamInitEx: 0 == OK; steamInit legacy: 1 == OK
+		init_ok = (status_code == 0 or status_code == 1)
+	elif init_result is bool:
+		init_ok = init_result
+
+	if not init_ok:
+		status_message.emit("Steam detectado, pero no se pudo inicializar. ¿Está abierto el cliente de Steam?")
+		return
+
+	steam_initialized = true
+	if _steam_singleton.has_method("initRelayNetworkAccess"):
+		_steam_singleton.call("initRelayNetworkAccess")
+	steam_id = int(_steam_singleton.call("getSteamID"))
+	var persona_name: String = str(_steam_singleton.call("getPersonaName"))
+	if not persona_name.is_empty():
+		local_player_name = persona_name
+
+	if _steam_singleton.has_signal("lobby_created"):
+		_steam_singleton.connect("lobby_created", Callable(self, "_on_steam_lobby_created"))
+	if _steam_singleton.has_signal("lobby_joined"):
+		_steam_singleton.connect("lobby_joined", Callable(self, "_on_steam_lobby_joined"))
+	if _steam_singleton.has_signal("join_requested"):
+		_steam_singleton.connect("join_requested", Callable(self, "_on_steam_join_requested"))
+
+	# Auto-join if launched from a Steam friend invite (+connect_lobby <lobby_id>)
+	call_deferred("_check_steam_cmdline_invite")
+
+
+func _check_steam_cmdline_invite() -> void:
+	if not is_steam_ready():
+		return
+	var args := OS.get_cmdline_args()
+	for i in range(args.size() - 1):
+		if args[i] == "+connect_lobby":
+			var raw_id := str(args[i + 1]).strip_edges()
+			if raw_id.is_valid_int():
+				join_steam(local_player_name, int(raw_id))
+				return
+
+
+func is_steam_ready() -> bool:
+	return steam_available and steam_peer_available and steam_initialized
+
+
+func get_steam_status_text() -> String:
+	if is_steam_ready():
+		return "Steam conectado (%s)" % local_player_name
+	if not steam_available or not steam_peer_available:
+		return "GodotSteam no instalado aún (usa LAN/Local o instala GodotSteam desde AssetLib)"
+	return "GodotSteam instalado, pero abre Steam en tu PC para conectarte"
+
+
+# ==============================================================================
+# SOLO PRACTICE (1 player local for testing bhop & shooting)
+# ==============================================================================
+func start_solo_practice(player_name: String, map_id: int = -1) -> void:
+	disconnect_session()
+	local_player_name = _clean_name(player_name)
+	if map_id >= 0:
+		GameState.selected_map_id = clampi(map_id, 0, ArenaBuilder.MAPS.size() - 1)
+
+	# Use OfflineMultiplayerPeer for Solo Practice: zero UDP socket overhead, never conflicts with port 7777!
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	transport_mode = GameState.TransportMode.SOLO_PRACTICE
+	players.clear()
+	players[1] = _make_player_entry(local_player_name, steam_id)
+	players_updated.emit()
+	connection_succeeded.emit()
+	match_start_requested.emit()
+
+
+# ==============================================================================
+# LAN / ENET MULTIPLAYER (Great for testing 3 local instances or Radmin/ZeroTier)
+# ==============================================================================
+func host_enet(player_name: String, port: int = DEFAULT_PORT) -> void:
+	disconnect_session()
+	local_player_name = _clean_name(player_name)
+
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(port, GameState.MAX_PLAYERS)
+	if err != OK:
+		connection_failed.emit("No se pudo crear servidor ENet en puerto %d (error %d)" % [port, err])
+		return
+
+	multiplayer.multiplayer_peer = peer
+	transport_mode = GameState.TransportMode.ENET_LOCAL
+	players.clear()
+	players[1] = _make_player_entry(local_player_name, steam_id)
+	players_updated.emit()
+	status_message.emit("Sala LAN creada en puerto %d. Esperando jugadores (1/%d)..." % [port, GameState.MAX_PLAYERS])
+	connection_succeeded.emit()
+
+
+func join_enet(player_name: String, ip: String, port: int = DEFAULT_PORT) -> void:
+	disconnect_session()
+	local_player_name = _clean_name(player_name)
+
+	var target_ip := ip.strip_edges()
+	if target_ip.is_empty():
+		target_ip = "127.0.0.1"
+
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(target_ip, port)
+	if err != OK:
+		connection_failed.emit("Error al conectar a %s:%d (error %d)" % [target_ip, port, err])
+		return
+
+	multiplayer.multiplayer_peer = peer
+	transport_mode = GameState.TransportMode.ENET_LOCAL
+	status_message.emit("Conectando a %s:%d..." % [target_ip, port])
+
+
+# ==============================================================================
+# STEAM MULTIPLAYER (GodotSteam + SteamMultiplayerPeer)
+# ==============================================================================
+func host_steam(player_name: String) -> void:
+	if not is_steam_ready():
+		connection_failed.emit(get_steam_status_text())
+		return
+
+	disconnect_session()
+	local_player_name = _clean_name(player_name)
+	transport_mode = GameState.TransportMode.STEAM
+	status_message.emit("Creando lobby en Steam...")
+	# LOBBY_TYPE_PUBLIC = 2 (allows both friend invites & lobby ID joins)
+	_steam_singleton.call("createLobby", 2, GameState.MAX_PLAYERS)
+
+
+func join_steam(player_name: String, target_lobby_id: int) -> void:
+	if not is_steam_ready():
+		connection_failed.emit(get_steam_status_text())
+		return
+
+	disconnect_session()
+	local_player_name = _clean_name(player_name)
+	transport_mode = GameState.TransportMode.STEAM
+	status_message.emit("Uniéndose al lobby Steam %d..." % target_lobby_id)
+	_steam_singleton.call("joinLobby", target_lobby_id)
+
+
+func open_steam_invite_overlay() -> void:
+	if is_steam_ready() and steam_lobby_id != 0:
+		_steam_singleton.call("activateGameOverlayInviteDialog", steam_lobby_id)
+
+
+func _on_steam_lobby_created(connect_result: int, created_lobby_id: int) -> void:
+	if transport_mode != GameState.TransportMode.STEAM:
+		if connect_result == 1 and _steam_singleton != null:
+			_steam_singleton.call("leaveLobby", created_lobby_id)
+		return
+	if connect_result != 1:
+		connection_failed.emit("Steam no pudo crear el lobby (código %d)." % connect_result)
+		disconnect_session()
+		return
+
+	steam_lobby_id = created_lobby_id
+	_steam_singleton.call("setLobbyData", steam_lobby_id, "name", "%s's Stare Duel" % local_player_name)
+	_steam_singleton.call("setLobbyJoinable", steam_lobby_id, true)
+
+	var peer: MultiplayerPeer = ClassDB.instantiate(&"SteamMultiplayerPeer")
+	if peer == null:
+		connection_failed.emit("No se pudo instanciar SteamMultiplayerPeer.")
+		disconnect_session()
+		return
+
+	var err: int = int(peer.call("create_host", 0))
+	if err != OK:
+		connection_failed.emit("Error al iniciar SteamMultiplayerPeer host (%d)." % err)
+		disconnect_session()
+		return
+
+	multiplayer.multiplayer_peer = peer
+	players.clear()
+	players[1] = _make_player_entry(local_player_name, steam_id)
+	players_updated.emit()
+	steam_lobby_ready.emit(steam_lobby_id)
+	status_message.emit("Lobby Steam listo! ID: %d (usa 'Invitar Amigos' o comparte el ID)" % steam_lobby_id)
+	connection_succeeded.emit()
+
+
+func _on_steam_lobby_joined(joined_lobby_id: int, _permissions: int, _locked: bool, response: int) -> void:
+	if response != 1:
+		connection_failed.emit("No se pudo entrar al lobby de Steam (código %d)." % response)
+		disconnect_session()
+		return
+
+	steam_lobby_id = joined_lobby_id
+	var owner_steam_id: int = int(_steam_singleton.call("getLobbyOwner", steam_lobby_id))
+	if owner_steam_id == steam_id:
+		return # We are the host, already initialized
+
+	var peer: MultiplayerPeer = ClassDB.instantiate(&"SteamMultiplayerPeer")
+	if peer == null:
+		connection_failed.emit("No se pudo instanciar SteamMultiplayerPeer cliente.")
+		disconnect_session()
+		return
+
+	var err: int = int(peer.call("create_client", owner_steam_id, 0))
+	if err != OK:
+		connection_failed.emit("Error al conectar con el host Steam (%d)." % err)
+		disconnect_session()
+		return
+
+	multiplayer.multiplayer_peer = peer
+	steam_lobby_ready.emit(steam_lobby_id)
+	status_message.emit("Conectado al lobby Steam %d..." % steam_lobby_id)
+
+
+func _on_steam_join_requested(joined_lobby_id: int, _friend_steam_id: int) -> void:
+	join_steam(local_player_name, joined_lobby_id)
+
+
+# ==============================================================================
+# SESSION MANAGEMENT & MULTIPLAYER CALLBACKS
+# ==============================================================================
+func disconnect_session() -> void:
+	if steam_initialized and steam_lobby_id != 0 and _steam_singleton != null:
+		_steam_singleton.call("leaveLobby", steam_lobby_id)
+	steam_lobby_id = 0
+
+	if multiplayer.multiplayer_peer != null:
+		multiplayer.multiplayer_peer.close()
+		multiplayer.multiplayer_peer = null
+
+	players.clear()
+	transport_mode = GameState.TransportMode.NONE
+	GameState.current_phase = GameState.MatchPhase.LOBBY
+	players_updated.emit()
+
+
+func is_host() -> bool:
+	return multiplayer.multiplayer_peer != null and multiplayer.is_server()
+
+
+func _on_peer_connected(peer_id: int) -> void:
+	if is_host():
+		if GameState.current_phase != GameState.MatchPhase.LOBBY:
+			status_message.emit("Partida en curso, rechazando conexión tardía (%d)." % peer_id)
+			multiplayer.multiplayer_peer.disconnect_peer(peer_id)
+			return
+		if players.size() >= GameState.MAX_PLAYERS:
+			status_message.emit("Sala llena, rechazando jugador %d." % peer_id)
+			multiplayer.multiplayer_peer.disconnect_peer(peer_id)
+			return
+		# Wait for client to send its display name via _rpc_register_player
+		status_message.emit("Jugador conectándose (ID %d)..." % peer_id)
+
+
+func _on_peer_disconnected(peer_id: int) -> void:
+	if players.has(peer_id):
+		var left_name: String = str(players[peer_id].get("name", "Jugador"))
+		players.erase(peer_id)
+		if GameState.chosen_entity_peer_id == peer_id:
+			GameState.chosen_entity_peer_id = 0
+		status_message.emit("%s salió de la partida." % left_name)
+		if is_host():
+			_sync_lobby_state_to_all()
+		else:
+			players_updated.emit()
+
+
+func _on_connected_to_server() -> void:
+	status_message.emit("Conectado a la sala!")
+	_rpc_register_player.rpc_id(1, local_player_name, steam_id, local_shooter_skin, local_entity_skin, local_glove_skin)
+	connection_succeeded.emit()
+
+
+func _on_connection_failed() -> void:
+	disconnect_session()
+	connection_failed.emit("No se pudo conectar con el host.")
+
+
+func _on_server_disconnected() -> void:
+	disconnect_session()
+	connection_failed.emit("El host cerró la partida.")
+	return_to_lobby_requested.emit()
+
+
+@rpc("any_peer", "reliable")
+func _rpc_register_player(player_name: String, player_steam_id: int, shooter_skin: int, entity_skin: int, glove_skin: int) -> void:
+	if not is_host():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	players[sender_id] = _make_player_entry(_clean_name(player_name), player_steam_id, shooter_skin, entity_skin, glove_skin)
+	_sync_lobby_state_to_all()
+
+
+func set_local_character_skins(shooter_skin: int, entity_skin: int, glove_skin: int) -> void:
+	local_shooter_skin = clampi(shooter_skin, 0, CharacterCatalog.SHOOTER_SKINS.size() - 1)
+	local_entity_skin = clampi(entity_skin, 0, CharacterCatalog.ENTITY_SKINS.size() - 1)
+	local_glove_skin = clampi(glove_skin, 0, CharacterCatalog.GLOVE_SKINS.size() - 1)
+	GameState.saved_shooter_skin = local_shooter_skin
+	GameState.saved_entity_skin = local_entity_skin
+	GameState.saved_glove_skin = local_glove_skin
+	GameState.save_user_settings()
+	if multiplayer.multiplayer_peer == null:
+		return
+	if is_host():
+		if players.has(1):
+			players[1]["shooter_skin"] = local_shooter_skin
+			players[1]["entity_skin"] = local_entity_skin
+			players[1]["glove_skin"] = local_glove_skin
+			_sync_lobby_state_to_all()
+	else:
+		_rpc_update_player_skins.rpc_id(1, local_shooter_skin, local_entity_skin, local_glove_skin)
+
+
+@rpc("any_peer", "reliable")
+func _rpc_update_player_skins(shooter_skin: int, entity_skin: int, glove_skin: int) -> void:
+	if not is_host():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if players.has(sender_id):
+		players[sender_id]["shooter_skin"] = clampi(shooter_skin, 0, CharacterCatalog.SHOOTER_SKINS.size() - 1)
+		players[sender_id]["entity_skin"] = clampi(entity_skin, 0, CharacterCatalog.ENTITY_SKINS.size() - 1)
+		players[sender_id]["glove_skin"] = clampi(glove_skin, 0, CharacterCatalog.GLOVE_SKINS.size() - 1)
+		_sync_lobby_state_to_all()
+
+
+func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id: int, map_id: int = -1, mode_id: int = -1) -> void:
+	if not is_host():
+		return
+	GameState.rounds_to_win = clampi(rounds_to_win, 1, 30)
+	GameState.entity_select_mode = entity_mode
+	GameState.chosen_entity_peer_id = chosen_entity_id
+	if map_id >= 0:
+		GameState.selected_map_id = clampi(map_id, 0, ArenaBuilder.MAPS.size() - 1)
+	if mode_id >= 0:
+		GameState.game_mode = clampi(mode_id, 0, GameState.MODE_NAMES.size() - 1)
+	_sync_lobby_state_to_all()
+
+
+func host_start_match() -> void:
+	if not is_host():
+		return
+	if players.size() < 2 and transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+		status_message.emit("Se necesitan al menos 2 jugadores (idealmente 3) para iniciar.")
+		return
+	for pid in players.keys():
+		players[pid]["score"] = 0
+	_sync_lobby_state_to_all()
+	_rpc_start_match.rpc()
+
+
+func host_return_to_lobby() -> void:
+	if not is_host():
+		return
+	_rpc_return_to_lobby.rpc()
+
+
+func _sync_lobby_state_to_all() -> void:
+	if not is_host():
+		return
+	_rpc_receive_lobby_state.rpc(
+		players,
+		GameState.rounds_to_win,
+		GameState.entity_select_mode,
+		GameState.chosen_entity_peer_id,
+		GameState.selected_map_id,
+		GameState.game_mode
+	)
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_receive_lobby_state(
+	synced_players: Dictionary,
+	synced_rounds_to_win: int,
+	synced_entity_mode: int,
+	synced_chosen_entity: int,
+	synced_map_id: int,
+	synced_game_mode: int = 0
+) -> void:
+	players = synced_players.duplicate(true)
+	GameState.rounds_to_win = synced_rounds_to_win
+	GameState.entity_select_mode = synced_entity_mode
+	GameState.chosen_entity_peer_id = synced_chosen_entity
+	GameState.selected_map_id = synced_map_id
+	GameState.game_mode = synced_game_mode
+	players_updated.emit()
+	settings_updated.emit()
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_start_match() -> void:
+	match_start_requested.emit()
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_return_to_lobby() -> void:
+	GameState.current_phase = GameState.MatchPhase.LOBBY
+	return_to_lobby_requested.emit()
+
+
+func _make_player_entry(p_name: String, p_steam_id: int, p_shooter_skin: int = -1, p_entity_skin: int = -1, p_glove_skin: int = -1) -> Dictionary:
+	return {
+		"name": p_name,
+		"steam_id": p_steam_id,
+		"score": 0,
+		"role": GameState.Role.SHOOTER,
+		"shooter_skin": local_shooter_skin if p_shooter_skin < 0 else p_shooter_skin,
+		"entity_skin": local_entity_skin if p_entity_skin < 0 else p_entity_skin,
+		"glove_skin": local_glove_skin if p_glove_skin < 0 else p_glove_skin,
+	}
+
+
+func _clean_name(raw_name: String) -> String:
+	var cleaned := raw_name.strip_edges()
+	if cleaned.is_empty():
+		return "Jugador"
+	return cleaned.substr(0, 18)

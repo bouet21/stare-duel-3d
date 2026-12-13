@@ -1,0 +1,100 @@
+[gd_scene load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://scripts/player/player.gd" id="1_player"]
+[ext_resource type="Script" path="res://scripts/player/pistol_viewmodel.gd" id="2_pistol"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
+radius = 0.38
+height = 1.8
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_head"]
+radius = 0.24
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_xray_body"]
+radius = 0.30
+height = 1.24
+
+[sub_resource type="SphereMesh" id="SphereMesh_xray_head"]
+radius = 0.20
+height = 0.40
+
+[sub_resource type="BoxMesh" id="BoxMesh_claw"]
+size = Vector3(0.048, 0.048, 0.38)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_claw"]
+albedo_color = Color(0.07, 0.06, 0.09, 1)
+emission_enabled = true
+emission = Color(0.92, 0.08, 0.2, 1)
+emission_energy_multiplier = 0.9
+
+[node name="Player" type="CharacterBody3D"]
+collision_layer = 2
+collision_mask = 1
+floor_max_angle = 0.85
+floor_snap_length = 0.25
+script = ExtResource("1_player")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+shape = SubResource("CapsuleShape3D_body")
+
+[node name="HeadHitbox" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+collision_layer = 4
+collision_mask = 0
+
+[node name="HeadCollision" type="CollisionShape3D" parent="HeadHitbox"]
+shape = SubResource("SphereShape3D_head")
+
+[node name="HeadPivot" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+
+[node name="Camera3D" type="Camera3D" parent="HeadPivot"]
+fov = 82.0
+near = 0.04
+far = 220.0
+
+[node name="ViewmodelRoot" type="Node3D" parent="HeadPivot/Camera3D"]
+
+[node name="PistolViewmodel" type="Node3D" parent="HeadPivot/Camera3D/ViewmodelRoot"]
+script = ExtResource("2_pistol")
+
+[node name="ClawsViewmodel" type="Node3D" parent="HeadPivot/Camera3D/ViewmodelRoot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.24, -0.45)
+visible = false
+
+[node name="LeftClaw" type="MeshInstance3D" parent="HeadPivot/Camera3D/ViewmodelRoot/ClawsViewmodel"]
+transform = Transform3D(0.96, 0, 0.28, 0, 1, 0, -0.28, 0, 0.96, -0.26, 0, 0)
+mesh = SubResource("BoxMesh_claw")
+surface_material_override/0 = SubResource("StandardMaterial3D_claw")
+
+[node name="RightClaw" type="MeshInstance3D" parent="HeadPivot/Camera3D/ViewmodelRoot/ClawsViewmodel"]
+transform = Transform3D(0.96, 0, -0.28, 0, 1, 0, 0.28, 0, 0.96, 0.26, 0, 0)
+mesh = SubResource("BoxMesh_claw")
+surface_material_override/0 = SubResource("StandardMaterial3D_claw")
+
+[node name="Visuals" type="Node3D" parent="."]
+
+[node name="CharacterRig" type="Node3D" parent="Visuals"]
+
+[node name="XRayBodyMesh" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.72, 0)
+layers = 2
+mesh = SubResource("CapsuleMesh_xray_body")
+
+[node name="XRayHeadMesh" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.58, 0)
+layers = 2
+mesh = SubResource("SphereMesh_xray_head")
+
+[node name="NameLabel3D" type="Label3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.15, 0)
+billboard = 1
+text = "Jugador"
+font_size = 32
+outline_size = 8
+
+[node name="SfxPlayer3D" type="AudioStreamPlayer3D" parent="."]
+max_distance = 75.0
+
+[node name="LocalSfxPlayer" type="AudioStreamPlayer" parent="."]
