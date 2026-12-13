@@ -42,6 +42,12 @@ enum EntitySelectMode {
 	HOST_CHOSEN = 1,
 }
 
+enum EntityGazeMode {
+	CLASSIC_STARE = 0,
+	HARD_FREEZE_2S = 1,
+	EASY_SLOW_100 = 2,
+}
+
 enum TransportMode {
 	NONE = 0,
 	ENET_LOCAL = 1,
@@ -66,6 +72,7 @@ const LAST_SHOOTER_TIME_CAP: float = 25.0
 const ROUND_END_DELAY: float = 4.0
 const TAG_FREEZE_DURATION: float = 2.0
 const TAG_FREEZE_COOLDOWN: float = 2.0
+const ENTITY_GAZE_SLOW_MPS: float = 2.5 # 2.5 m/s * 40 = 100 u/s speed penalty in Fácil mode
 
 # CS2-style unit conversion for HUD speedometer (1m/s * 40 = ~250 u/s run speed)
 const SPEED_DISPLAY_MULTIPLIER: float = 40.0
@@ -112,6 +119,7 @@ const REBINDABLE_ACTIONS: Array[Dictionary] = [
 var game_mode: int = GameMode.CLASSIC_DUEL
 var rounds_to_win: int = 5
 var round_duration_seconds: int = 90
+var entity_gaze_mode: int = EntityGazeMode.CLASSIC_STARE
 var entity_select_mode: int = EntitySelectMode.RANDOM_EACH_ROUND
 var chosen_entity_peer_id: int = 0
 var selected_map_id: int = 0
@@ -157,6 +165,13 @@ func get_effective_round_duration(mode: int = -1) -> float:
 	if round_duration_seconds >= 15:
 		return float(clampi(round_duration_seconds, 15, 300))
 	return float(get_default_round_duration(mode))
+
+
+func get_default_entity_gaze_mode(mode: int = -1) -> int:
+	var m := game_mode if mode < 0 else mode
+	if is_chase_speed_mode(m):
+		return EntityGazeMode.HARD_FREEZE_2S
+	return EntityGazeMode.CLASSIC_STARE
 
 
 func _setup_audio_buses() -> void:

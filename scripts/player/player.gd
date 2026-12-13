@@ -74,6 +74,7 @@ var health: int = MAX_HEALTH
 var is_alive: bool = true
 var is_downed: bool = false
 var is_frozen: bool = false
+var is_gaze_slowed: bool = false
 var is_round_locked: bool = false
 var is_crouched: bool = false
 var flashlight_on: bool = true
@@ -262,6 +263,7 @@ func configure_for_round(
 	is_alive = true
 	is_downed = false
 	is_frozen = false
+	is_gaze_slowed = false
 	is_crouched = false
 	flashlight_on = true
 	_swap_lock_timer = 0.0
@@ -472,6 +474,7 @@ func set_downed_state(downed: bool) -> void:
 func swap_role_live(new_role: int, stun_seconds: float = 0.0) -> void:
 	role = new_role
 	is_frozen = false
+	is_gaze_slowed = false
 	is_downed = false
 	is_reloading = false
 	_reload_timer = 0.0
@@ -549,6 +552,25 @@ func set_frozen_state(frozen: bool) -> void:
 		_unfreeze_friction_grace = 0.14
 		_frozen_saved_velocity = Vector3.ZERO
 		_frozen_saved_air_hspeed = 0.0
+
+
+func set_gaze_slowed_state(slowed: bool) -> void:
+	if role != GameState.Role.ENTITY:
+		is_gaze_slowed = false
+		return
+	var changed := (is_gaze_slowed != slowed)
+	is_gaze_slowed = slowed
+	if is_gaze_slowed and changed and _is_local_authority():
+		# Instantly subtract 100 u/s (2.5 m/s) from horizontal momentum when looked at in Fácil mode!
+		var hvel := Vector2(velocity.x, velocity.z)
+		var hspd := hvel.length()
+		if hspd > 0.01:
+			var new_spd := maxf(0.0, hspd - GameState.ENTITY_GAZE_SLOW_MPS)
+			var ratio := new_spd / hspd
+			velocity.x *= ratio
+			velocity.z *= ratio
+			_air_hspeed_memory = maxf(0.0, _air_hspeed_memory - GameState.ENTITY_GAZE_SLOW_MPS)
+		play_local_sfx("freeze", -10.0)
 
 
 func set_dead_state() -> void:
@@ -833,6 +855,9 @@ func _process_cs_movement(delta: float) -> void:
 		spd_mult *= 0.60
 	max_run_speed *= spd_mult
 	max_bhop_speed *= spd_mult
+	if role == GameState.Role.ENTITY and is_gaze_slowed:
+		max_run_speed = maxf(2.0, max_run_speed - GameState.ENTITY_GAZE_SLOW_MPS)
+		max_bhop_speed = maxf(3.0, max_bhop_speed - GameState.ENTITY_GAZE_SLOW_MPS)
 
 	# Pure skill-based bhop: only jumps within the tight 55ms pre-land buffer (no auto-bhop holding Space)
 	var want_jump := (_jump_buffer > 0.0)
@@ -1471,12 +1496,15 @@ func _emit_hud_state() -> void:
 	var hspeed := Vector2(display_vel.x, display_vel.z).length()
 	var is_tag := GameState.is_chase_speed_mode()
 	var max_cap := TAG_BHOP_SPEED if is_tag else (MAX_BHOP_SPEED_ENTITY if role == GameState.Role.ENTITY else MAX_BHOP_SPEED_SHOOTER)
+	if role == GameState.Role.ENTITY and is_gaze_slowed:
+		max_cap = maxf(3.0, max_cap - GameState.ENTITY_GAZE_SLOW_MPS)
 	var ab_info := get_current_ability_info()
 	_hud_state_dict["role"] = role
 	_hud_state_dict["health"] = health
 	_hud_state_dict["is_alive"] = is_alive
 	_hud_state_dict["is_downed"] = is_downed
 	_hud_state_dict["is_frozen"] = is_frozen
+	_hud_state_dict["is_gaze_slowed"] = is_gaze_slowed
 	_hud_state_dict["flashlight_on"] = flashlight_on
 	_hud_state_dict["ammo"] = ammo
 	_hud_state_dict["mag_size"] = get_pistol_mag_size()

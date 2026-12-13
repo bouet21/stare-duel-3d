@@ -22,6 +22,7 @@ const LOS_HALF_VFOV_RAD: float = deg_to_rad(22.0)   # 44 deg total vertical cent
 var spawned_players: Dictionary = {} # peer_id (int) -> PlayerController
 var _entity_peer_id: int = 0
 var _entity_currently_frozen: bool = false
+var _entity_currently_gaze_slowed: bool = false
 var _tag_freeze_timer: float = 0.0
 var _tag_freeze_cd: float = 0.0
 var _last_shooter_killed_by_shooter: bool = false
@@ -252,6 +253,7 @@ func _host_start_next_round() -> void:
 	_last_shooter_killed_by_shooter = false
 	_last_killer_peer_id = 0
 	_entity_currently_frozen = false
+	_entity_currently_gaze_slowed = false
 	_tag_freeze_timer = 0.0
 	_tag_freeze_cd = 0.0
 	GameState.tag_freeze_remaining = 0.0
@@ -477,15 +479,32 @@ func _host_check_entity_observation(delta: float) -> void:
 			break
 
 	var ability_immune := (entity._freeze_immune_timer > 0.0) or (entity._cloak_timer > 0.0)
+	var gaze_mode := GameState.entity_gaze_mode
 
-	if GameState.is_chase_speed_mode():
+	if gaze_mode == GameState.EntityGazeMode.EASY_SLOW_100:
+		# Fácil (Ente): looking at the Entity NEVER freezes it; instead strips -100 u/s while observed!
+		if _entity_currently_frozen:
+			_entity_currently_frozen = false
+			_rpc_set_entity_frozen.rpc(_entity_peer_id, false)
+		_tag_freeze_timer = 0.0
+		_tag_freeze_cd = 0.0
+		GameState.tag_freeze_remaining = 0.0
+		GameState.tag_freeze_cooldown = 0.0
+		var want_slow := observed and not ability_immune
+		if want_slow != _entity_currently_gaze_slowed:
+			_entity_currently_gaze_slowed = want_slow
+			_rpc_set_entity_gaze_slowed.rpc(_entity_peer_id, want_slow)
+	elif gaze_mode == GameState.EntityGazeMode.HARD_FREEZE_2S:
+		# Difícil (Ente): 2.0s freeze on sight -> 2.0s freeze-immunity cooldown!
+		if _entity_currently_gaze_slowed:
+			_entity_currently_gaze_slowed = false
+			_rpc_set_entity_gaze_slowed.rpc(_entity_peer_id, false)
 		var want_frozen := false
 		if _tag_freeze_timer > 0.0:
 			_tag_freeze_timer = maxf(0.0, _tag_freeze_timer - delta)
 			if _tag_freeze_timer > 0.0 and not ability_immune:
 				want_frozen = true
 			else:
-				# 2.0s freeze just ended -> start 2.0s freeze-immunity cooldown!
 				_tag_freeze_timer = 0.0
 				_tag_freeze_cd = GameState.TAG_FREEZE_COOLDOWN
 				want_frozen = false
@@ -504,6 +523,10 @@ func _host_check_entity_observation(delta: float) -> void:
 			_rpc_set_entity_frozen.rpc(_entity_peer_id, want_frozen)
 			_rpc_sync_timer.rpc(GameState.phase_timer, GameState.is_last_shooter_alert, _tag_freeze_timer, _tag_freeze_cd)
 	else:
+		# Clásico: continuous freeze while observed
+		if _entity_currently_gaze_slowed:
+			_entity_currently_gaze_slowed = false
+			_rpc_set_entity_gaze_slowed.rpc(_entity_peer_id, false)
 		var want_frozen := observed and not ability_immune
 		if want_frozen != _entity_currently_frozen:
 			_entity_currently_frozen = want_frozen
@@ -516,6 +539,14 @@ func _rpc_set_entity_frozen(entity_pid: int, frozen: bool) -> void:
 		return
 	var entity := spawned_players[entity_pid] as PlayerController
 	entity.set_frozen_state(frozen)
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_set_entity_gaze_slowed(entity_pid: int, slowed: bool) -> void:
+	if not spawned_players.has(entity_pid):
+		return
+	var entity := spawned_players[entity_pid] as PlayerController
+	entity.set_gaze_slowed_state(slowed)
 
 
 @rpc("authority", "call_local", "unreliable")
@@ -1578,6 +1609,8 @@ func _host_tick_special_modes(delta: float) -> void:
 @rpc("authority", "call_local", "reliable")
 func _rpc_hot_potato_swap(old_entity_id: int, new_entity_id: int, new_timer: float) -> void:
 	_entity_peer_id = new_entity_id
+	_entity_currently_frozen = false
+	_entity_currently_gaze_slowed = false
 	GameState.phase_timer = new_timer
 	if spawned_players.has(old_entity_id):
 		(spawned_players[old_entity_id] as PlayerController).swap_role_live(GameState.Role.SHOOTER, 0.0)

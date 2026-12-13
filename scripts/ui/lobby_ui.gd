@@ -40,6 +40,7 @@ var _map_opt: OptionButton
 var _map_random_note: Label
 var _rounds_spin: SpinBox
 var _round_dur_spin: SpinBox
+var _gaze_mode_opt: OptionButton
 var _entity_mode_opt: OptionButton
 var _entity_player_opt: OptionButton
 var _entity_player_row: HBoxContainer
@@ -506,9 +507,9 @@ func _build_play_page(parent: Control) -> void:
 	# --- BOTTOM-RIGHT: ICONIC FORTNITE MODE & PLAY STACK ---
 	var right_stack := VBoxContainer.new()
 	right_stack.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	right_stack.offset_left = -355
+	right_stack.offset_left = -362
 	right_stack.offset_right = 0
-	right_stack.offset_top = -432
+	right_stack.offset_top = -470
 	right_stack.offset_bottom = 0
 	right_stack.alignment = BoxContainer.ALIGNMENT_END
 	right_stack.add_theme_constant_override("separation", 10)
@@ -610,6 +611,25 @@ func _build_play_page(parent: Control) -> void:
 	_round_dur_spin.custom_minimum_size = Vector2(92, 30)
 	_round_dur_spin.value_changed.connect(_on_round_duration_changed)
 	dur_row.add_child(_round_dur_spin)
+
+	# Entity Gaze Difficulty Mode (Fácil -100 u/s vs Difícil 2s freeze vs Clásico)
+	var gaze_row := HBoxContainer.new()
+	gaze_row.add_theme_constant_override("separation", 8)
+	rv.add_child(gaze_row)
+	var gaze_lbl := Label.new()
+	gaze_lbl.text = "Mirada al Ente:"
+	gaze_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gaze_lbl.add_theme_font_size_override("font_size", 12)
+	gaze_row.add_child(gaze_lbl)
+	_gaze_mode_opt = OptionButton.new()
+	_gaze_mode_opt.add_item("Fácil (-100 u/s)", GameState.EntityGazeMode.EASY_SLOW_100)
+	_gaze_mode_opt.add_item("Difícil (Congela 2s)", GameState.EntityGazeMode.HARD_FREEZE_2S)
+	_gaze_mode_opt.add_item("Clásico (Al mirar)", GameState.EntityGazeMode.CLASSIC_STARE)
+	_gaze_mode_opt.selected = _gaze_mode_opt.get_item_index(GameState.entity_gaze_mode)
+	_gaze_mode_opt.custom_minimum_size = Vector2(180, 30)
+	UiTheme.style_input(_gaze_mode_opt)
+	_gaze_mode_opt.item_selected.connect(_on_gaze_mode_changed)
+	gaze_row.add_child(_gaze_mode_opt)
 
 	# Entity mode
 	var emode_row := HBoxContainer.new()
@@ -1510,9 +1530,12 @@ func _on_game_mode_changed(_idx: int) -> void:
 	var mode_id := _game_mode_opt.get_selected_id()
 	GameState.game_mode = mode_id
 	GameState.round_duration_seconds = GameState.get_default_round_duration(mode_id)
+	GameState.entity_gaze_mode = GameState.get_default_entity_gaze_mode(mode_id)
 	if _round_dur_spin != null:
 		_updating_ui = true
 		_round_dur_spin.value = GameState.round_duration_seconds
+		if _gaze_mode_opt != null:
+			_gaze_mode_opt.selected = _gaze_mode_opt.get_item_index(GameState.entity_gaze_mode)
 		_updating_ui = false
 	if _map_random_note != null:
 		_map_random_note.visible = GameState.is_chase_speed_mode(mode_id)
@@ -1533,6 +1556,14 @@ func _on_round_duration_changed(val: float) -> void:
 		_on_host_setting_changed()
 
 
+func _on_gaze_mode_changed(_idx: int) -> void:
+	if _updating_ui:
+		return
+	GameState.entity_gaze_mode = _gaze_mode_opt.get_selected_id()
+	if NetworkManager.is_host():
+		_on_host_setting_changed()
+
+
 func _on_map_changed(_idx: int) -> void:
 	if _updating_ui:
 		return
@@ -1547,13 +1578,14 @@ func _on_host_setting_changed(_val: Variant = null) -> void:
 		return
 	var rounds := int(_rounds_spin.value)
 	var round_dur := int(_round_dur_spin.value) if _round_dur_spin != null else GameState.round_duration_seconds
+	var gaze_m := _gaze_mode_opt.get_selected_id() if _gaze_mode_opt != null else GameState.entity_gaze_mode
 	var mode := _entity_mode_opt.get_selected_id()
 	var map_id := _map_opt.get_selected_id()
 	var gmode := _game_mode_opt.get_selected_id()
 	var chosen_id := 0
 	if _entity_player_opt.selected >= 0:
 		chosen_id = int(_entity_player_opt.get_item_metadata(_entity_player_opt.selected))
-	NetworkManager.host_update_settings(rounds, mode, chosen_id, map_id, gmode, round_dur)
+	NetworkManager.host_update_settings(rounds, mode, chosen_id, map_id, gmode, round_dur, gaze_m)
 
 
 func _on_status_message(text: String) -> void:
@@ -1723,6 +1755,9 @@ func _refresh_lobby_ui() -> void:
 	if _round_dur_spin != null:
 		_round_dur_spin.value = GameState.round_duration_seconds
 		_round_dur_spin.editable = (not connected) or is_host
+	if _gaze_mode_opt != null:
+		_gaze_mode_opt.selected = _gaze_mode_opt.get_item_index(GameState.entity_gaze_mode)
+		_gaze_mode_opt.disabled = connected and (not is_host)
 	_entity_mode_opt.selected = _entity_mode_opt.get_item_index(GameState.entity_select_mode)
 	_entity_mode_opt.disabled = not is_host
 

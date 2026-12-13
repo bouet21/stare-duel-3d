@@ -863,17 +863,26 @@ func update_player_state(data: Dictionary) -> void:
 		else:
 			_spectate_panel.visible = false
 
-	# Tag Mode 2s Freeze / 2s Freeze-Immunity Pill
+	# Gaze Mode Feedback Pill (2s Freeze / 2s Immunity OR Fácil -100 u/s slow)
+	var is_gaze_slowed: bool = bool(data.get("is_gaze_slowed", false))
 	var tag_frz_rem: float = float(data.get("tag_freeze_rem", 0.0))
 	var tag_frz_cd: float = float(data.get("tag_freeze_cd", 0.0))
 	var fp_key := "N"
-	if is_tag and tag_frz_rem > 0.01:
-		fp_key = "F%d" % int(ceil(tag_frz_rem * 10.0))
-	elif is_tag and tag_frz_cd > 0.01:
-		fp_key = "C%d" % int(ceil(tag_frz_cd * 10.0))
+	if GameState.entity_gaze_mode == GameState.EntityGazeMode.EASY_SLOW_100:
+		if is_entity and is_gaze_slowed and is_alive:
+			fp_key = "SLOW100"
+	elif GameState.entity_gaze_mode == GameState.EntityGazeMode.HARD_FREEZE_2S:
+		if tag_frz_rem > 0.01:
+			fp_key = "F%d" % int(ceil(tag_frz_rem * 10.0))
+		elif tag_frz_cd > 0.01:
+			fp_key = "C%d" % int(ceil(tag_frz_cd * 10.0))
 	if fp_key != _last_freeze_pill_key:
 		_last_freeze_pill_key = fp_key
-		if fp_key.begins_with("F"):
+		if fp_key == "SLOW100":
+			_freeze_pill.visible = true
+			_freeze_pill_lbl.text = "👁 TE ESTÁN MIRANDO · -100 u/s"
+			_freeze_pill_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+		elif fp_key.begins_with("F"):
 			_freeze_pill.visible = true
 			_freeze_pill_lbl.text = "❄ ENTE CONGELADO POR MIRADA: %.1fs" % tag_frz_rem
 			_freeze_pill_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)

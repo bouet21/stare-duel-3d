@@ -496,7 +496,7 @@ func _rpc_update_player_skins(shooter_skin: int, entity_skin: int, glove_skin: i
 		_sync_lobby_state_to_all()
 
 
-func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id: int, map_id: int = -1, mode_id: int = -1, round_duration: int = -1) -> void:
+func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id: int, map_id: int = -1, mode_id: int = -1, round_duration: int = -1, gaze_mode: int = -1) -> void:
 	if not is_host():
 		return
 	GameState.rounds_to_win = clampi(rounds_to_win, 1, 30)
@@ -508,6 +508,8 @@ func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id
 		GameState.game_mode = clampi(mode_id, 0, GameState.MODE_NAMES.size() - 1)
 	if round_duration >= 15:
 		GameState.round_duration_seconds = clampi(round_duration, 15, 300)
+	if gaze_mode >= 0:
+		GameState.entity_gaze_mode = clampi(gaze_mode, 0, 2)
 	_sync_lobby_state_to_all()
 
 
@@ -539,7 +541,8 @@ func _sync_lobby_state_to_all() -> void:
 		GameState.chosen_entity_peer_id,
 		GameState.selected_map_id,
 		GameState.game_mode,
-		GameState.round_duration_seconds
+		GameState.round_duration_seconds,
+		GameState.entity_gaze_mode
 	)
 
 
@@ -551,7 +554,8 @@ func _rpc_receive_lobby_state(
 	synced_chosen_entity: int,
 	synced_map_id: int,
 	synced_game_mode: int = 0,
-	synced_round_duration: int = 90
+	synced_round_duration: int = 90,
+	synced_gaze_mode: int = 0
 ) -> void:
 	players = synced_players.duplicate(true)
 	GameState.rounds_to_win = synced_rounds_to_win
@@ -560,6 +564,7 @@ func _rpc_receive_lobby_state(
 	GameState.selected_map_id = synced_map_id
 	GameState.game_mode = synced_game_mode
 	GameState.round_duration_seconds = clampi(synced_round_duration, 15, 300)
+	GameState.entity_gaze_mode = clampi(synced_gaze_mode, 0, 2)
 	players_updated.emit()
 	settings_updated.emit()
 
