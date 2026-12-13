@@ -313,29 +313,32 @@ func build_map(map_id: int) -> Dictionary:
 		remove_child(child)
 		child.queue_free()
 
+	var result: Dictionary
 	match clampi(map_id, 0, MAPS.size() - 1):
 		1:
-			return _build_warehouse_cqb()
+			result = _build_warehouse_cqb()
 		2:
-			return _build_bhop_bridges()
+			result = _build_bhop_bridges()
 		3:
-			return _build_debug_lab()
+			result = _build_debug_lab()
 		4:
-			return _build_pilla_tower()
+			result = _build_pilla_tower()
 		5:
-			return _build_neon_rooftops()
+			result = _build_neon_rooftops()
 		6:
-			return _build_walljump_canyon()
+			result = _build_walljump_canyon()
 		7:
-			return _build_springs_lab()
+			result = _build_springs_lab()
 		8:
-			return _build_lumber_mill()
+			result = _build_lumber_mill()
 		9:
-			return _build_metro_station()
+			result = _build_metro_station()
 		10:
-			return _build_night_castle()
+			result = _build_night_castle()
 		_:
-			return _build_mirage_yard()
+			result = _build_mirage_yard()
+	_add_invisible_skybox_ceiling()
+	return result
 
 
 # ==============================================================================
@@ -1263,6 +1266,66 @@ func _add_block(pos: Vector3, size: Vector3, mat: Material) -> void:
 		mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mesh_inst)
 
+	add_child(body)
+
+
+## Adds an invisible solid ceiling + upper perimeter skybox walls to every map so players
+## can never super-jump, walljump, grapple or blink out of bounds while preserving headroom.
+func _add_invisible_skybox_ceiling() -> void:
+	var min_x: float = INF
+	var max_x: float = -INF
+	var min_z: float = INF
+	var max_z: float = -INF
+	var max_y: float = 0.0
+
+	for child in get_children():
+		if not (child is StaticBody3D):
+			continue
+		for sub in child.get_children():
+			if sub is CollisionShape3D and (sub as CollisionShape3D).shape is BoxShape3D:
+				var hs := ((sub as CollisionShape3D).shape as BoxShape3D).size * 0.5
+				var p: Vector3 = (child as Node3D).position
+				min_x = minf(min_x, p.x - hs.x)
+				max_x = maxf(max_x, p.x + hs.x)
+				min_z = minf(min_z, p.z - hs.z)
+				max_z = maxf(max_z, p.z + hs.z)
+				max_y = maxf(max_y, p.y + hs.y)
+
+	if not is_finite(min_x) or not is_finite(max_x) or max_y <= 0.5:
+		return
+
+	var cx := (min_x + max_x) * 0.5
+	var cz := (min_z + max_z) * 0.5
+	var span_x := (max_x - min_x)
+	var span_z := (max_z - min_z)
+	# Generous headroom above tallest platforms/walls so parkour feels unobstructed
+	var ceil_y := max_y + 2.6
+
+	# 1. Invisible solid skybox ceiling slab (bottom face at Y = ceil_y)
+	_add_invisible_collider("InvisibleCeiling", Vector3(cx, ceil_y + 0.5, cz), Vector3(span_x + 2.0, 1.0, span_z + 2.0))
+
+	# 2. Invisible upper perimeter skirt walls sealing any gap from perimeter walls up to ceiling
+	var wall_h := ceil_y + 1.0
+	var wall_cy := wall_h * 0.5
+	var inset := 0.7
+	_add_invisible_collider("InvisibleWallN", Vector3(cx, wall_cy, min_z + inset), Vector3(span_x + 1.0, wall_h, 0.8))
+	_add_invisible_collider("InvisibleWallS", Vector3(cx, wall_cy, max_z - inset), Vector3(span_x + 1.0, wall_h, 0.8))
+	_add_invisible_collider("InvisibleWallW", Vector3(min_x + inset, wall_cy, cz), Vector3(0.8, wall_h, span_z + 1.0))
+	_add_invisible_collider("InvisibleWallE", Vector3(max_x - inset, wall_cy, cz), Vector3(0.8, wall_h, span_z + 1.0))
+
+
+func _add_invisible_collider(node_name: String, pos: Vector3, size: Vector3) -> void:
+	var body := StaticBody3D.new()
+	body.name = node_name
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.position = pos
+	body.add_to_group(&"invisible_barrier")
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = size
+	col.shape = shape
+	body.add_child(col)
 	add_child(body)
 
 

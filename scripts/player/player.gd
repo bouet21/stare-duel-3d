@@ -1273,8 +1273,10 @@ func _trigger_character_ability() -> void:
 				qg.exclude = [get_rid()]
 				var hg := space_g.intersect_ray(qg)
 				if not hg.is_empty():
-					hit_pt = hg["position"]
-					did_anchor = true
+					var hc: Node = hg["collider"] as Node
+					if hc == null or not hc.is_in_group(&"invisible_barrier"):
+						hit_pt = hg["position"]
+						did_anchor = true
 			var pull_vec := (hit_pt - start_g).normalized()
 			_speed_boost_timer = 0.9
 			_speed_boost_mult = 1.45

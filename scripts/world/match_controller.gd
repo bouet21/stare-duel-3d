@@ -658,7 +658,8 @@ func request_shooter_fire(origin: Vector3, shot_dir: Vector3, muzzle_pos: Vector
 	var world_hit := space_state.intersect_ray(world_query)
 	var stop_pos: Vector3 = world_hit["position"] if not world_hit.is_empty() else max_end
 	var world_normal: Vector3 = world_hit["normal"] if not world_hit.is_empty() else Vector3.ZERO
-	var hit_world: bool = not world_hit.is_empty()
+	var hit_col: Node = (world_hit["collider"] as Node) if not world_hit.is_empty() else null
+	var hit_world: bool = (not world_hit.is_empty()) and (hit_col == null or not hit_col.is_in_group(&"invisible_barrier"))
 
 	# Step 2: Headshot raycast (Layer 3 - HeadHitbox Area3D)
 	var head_query := PhysicsRayQueryParameters3D.create(origin, stop_pos, 4, [shooter.head_hitbox.get_rid()])
