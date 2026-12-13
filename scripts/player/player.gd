@@ -157,9 +157,13 @@ var _viewmodel_fill_light: OmniLight3D = null
 
 
 func _ready() -> void:
+	sfx_player.bus = &"SFX"
+	local_sfx_player.bus = &"SFX"
 	_hit_sfx_player = AudioStreamPlayer.new()
+	_hit_sfx_player.bus = &"SFX"
 	add_child(_hit_sfx_player)
 	_kill_sfx_player = AudioStreamPlayer.new()
+	_kill_sfx_player.bus = &"SFX"
 	add_child(_kill_sfx_player)
 	claws_viewmodel.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	if collision_shape.shape != null:

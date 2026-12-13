@@ -148,6 +148,7 @@ var _pause_backdrop: ColorRect
 var _pause_fps_lbl: Label
 var _pause_context_lbl: Label
 var _pause_video_sync_cb: Callable
+var _pause_audio_sync_cb: Callable
 var _pause_controls_sync_cb: Callable
 var _pause_sens_slider: HSlider
 var _pause_sens_lbl: Label
@@ -161,7 +162,14 @@ func _ready() -> void:
 	_build_hud()
 	NetworkManager.players_updated.connect(_on_players_updated_hud)
 	GameState.video_settings_changed.connect(_on_video_settings_changed)
+	GameState.audio_settings_changed.connect(_on_audio_settings_changed)
 	_on_video_settings_changed()
+	_on_audio_settings_changed()
+
+
+func _on_audio_settings_changed() -> void:
+	if _pause_audio_sync_cb.is_valid():
+		_pause_audio_sync_cb.call()
 
 
 func _on_players_updated_hud() -> void:
@@ -640,6 +648,10 @@ func _build_pause_menu() -> void:
 	)
 	right_col.add_child(_pause_vfov_slider)
 
+	right_col.add_child(UiTheme.make_divider())
+	var aud_res := UiTheme.build_audio_settings_section(right_col)
+	_pause_audio_sync_cb = aud_res["sync"]
+
 	var sp := Control.new()
 	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right_col.add_child(sp)
@@ -1022,6 +1034,7 @@ func set_pause_visible(show_pause: bool) -> void:
 	_pause_backdrop.visible = show_pause
 	if show_pause:
 		_on_video_settings_changed()
+		_on_audio_settings_changed()
 		var is_host := NetworkManager.is_host()
 		_rematch_btn.visible = is_host
 		_lobby_btn.visible = is_host

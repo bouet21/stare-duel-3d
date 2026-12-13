@@ -7,8 +7,10 @@ extends Control
 ## - Clean 'i' mode rules modal + 2-tab Settings Modal (Gráficos y FPS | Controles y Teclas)
 
 const LobbyStage3DScript := preload("res://scripts/ui/lobby_stage_3d.gd")
+const LOBBY_MUSIC_PATH: String = "res://assets/audio/Azure_Tide.mp3"
 
 var _stage_3d: SubViewportContainer
+var _lobby_music_player: AudioStreamPlayer
 var _active_page: int = 0 # 0 = JUGAR, 1 = TAQUILLA, 2 = MULTIJUGADOR
 var _preview_as_entity: bool = false
 var _active_net_tab: int = 1 # 0 = LAN, 1 = STEAM
@@ -78,6 +80,7 @@ var _sens_val_lbl: Label
 var _vfov_slider: HSlider
 var _vfov_val_lbl: Label
 var _video_sync_cb: Callable
+var _audio_sync_cb: Callable
 var _controls_sync_cb: Callable
 
 var _updating_ui: bool = false
@@ -94,8 +97,10 @@ func _ready() -> void:
 	NetworkManager.connection_failed.connect(_on_status_message)
 	NetworkManager.steam_lobby_ready.connect(_on_steam_lobby_ready)
 	GameState.video_settings_changed.connect(_on_video_settings_changed)
+	GameState.audio_settings_changed.connect(_on_audio_settings_changed)
 	GameState.controls_changed.connect(_on_controls_changed)
 
+	_setup_lobby_music()
 	_set_net_tab(1 if NetworkManager.is_steam_ready() else 0)
 	_set_page(0)
 	_refresh_lobby_ui()
@@ -114,13 +119,37 @@ func _exit_tree() -> void:
 		NetworkManager.steam_lobby_ready.disconnect(_on_steam_lobby_ready)
 	if GameState.video_settings_changed.is_connected(_on_video_settings_changed):
 		GameState.video_settings_changed.disconnect(_on_video_settings_changed)
+	if GameState.audio_settings_changed.is_connected(_on_audio_settings_changed):
+		GameState.audio_settings_changed.disconnect(_on_audio_settings_changed)
 	if GameState.controls_changed.is_connected(_on_controls_changed):
 		GameState.controls_changed.disconnect(_on_controls_changed)
 
 
+func _setup_lobby_music() -> void:
+	_lobby_music_player = AudioStreamPlayer.new()
+	_lobby_music_player.name = "LobbyMusicPlayer"
+	_lobby_music_player.bus = &"Music"
+	add_child(_lobby_music_player)
+	if ResourceLoader.exists(LOBBY_MUSIC_PATH):
+		var st := load(LOBBY_MUSIC_PATH) as AudioStream
+		if st != null:
+			if st is AudioStreamMP3:
+				(st as AudioStreamMP3).loop = true
+			_lobby_music_player.stream = st
+			if visible:
+				_lobby_music_player.play()
+
+
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_VISIBILITY_CHANGED and _stage_3d != null:
-		_stage_3d.set_stage_active(visible)
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		if _stage_3d != null:
+			_stage_3d.set_stage_active(visible)
+		if _lobby_music_player != null and _lobby_music_player.stream != null:
+			if visible:
+				if not _lobby_music_player.playing:
+					_lobby_music_player.play()
+			else:
+				_lobby_music_player.stop()
 		if visible:
 			_refresh_lobby_ui()
 
@@ -141,6 +170,11 @@ func _process(delta: float) -> void:
 func _on_video_settings_changed() -> void:
 	if _video_sync_cb.is_valid():
 		_video_sync_cb.call()
+
+
+func _on_audio_settings_changed() -> void:
+	if _audio_sync_cb.is_valid():
+		_audio_sync_cb.call()
 
 
 func _on_controls_changed() -> void:
@@ -927,7 +961,7 @@ func _build_settings_modal() -> void:
 	_settings_overlay.add_child(center)
 
 	var modal_card := UiTheme.make_glass_card(UiTheme.COL_CYAN, 3, 24, 18)
-	modal_card.custom_minimum_size = Vector2(690, 525)
+	modal_card.custom_minimum_size = Vector2(700, 610)
 	center.add_child(modal_card)
 
 	var mv := VBoxContainer.new()
@@ -955,7 +989,7 @@ func _build_settings_modal() -> void:
 	tabs.add_theme_constant_override("separation", 8)
 	mv.add_child(tabs)
 	var tab_gfx_btn := Button.new()
-	tab_gfx_btn.text = "GRÁFICOS Y FPS"
+	tab_gfx_btn.text = "GRÁFICOS Y AUDIO"
 	tab_gfx_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_gfx_btn.custom_minimum_size = Vector2(0, 34)
 	tabs.add_child(tab_gfx_btn)
@@ -973,6 +1007,9 @@ func _build_settings_modal() -> void:
 	mv.add_child(gfx_box)
 	var video_res := UiTheme.build_video_settings_section(gfx_box)
 	_video_sync_cb = video_res["sync"]
+	gfx_box.add_child(UiTheme.make_divider())
+	var audio_res := UiTheme.build_audio_settings_section(gfx_box)
+	_audio_sync_cb = audio_res["sync"]
 
 	var ctrl_box := VBoxContainer.new()
 	ctrl_box.add_theme_constant_override("separation", 9)

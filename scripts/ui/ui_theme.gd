@@ -536,3 +536,72 @@ static func build_controls_remapper_section(parent: VBoxContainer) -> Dictionary
 
 	sync_binds.call()
 	return {"sync": sync_binds, "catcher": catcher}
+
+
+## Builds a reusable compact Audio Settings section (SFX Volume + Lobby Music Volume).
+static func build_audio_settings_section(parent: VBoxContainer) -> Dictionary:
+	parent.add_child(make_section_header("SONIDO Y MÚSICA", COL_CYAN))
+
+	# SFX Volume slider
+	var sfx_row := HBoxContainer.new()
+	parent.add_child(sfx_row)
+	var sfx_lbl := Label.new()
+	sfx_lbl.text = "Volumen SFX:"
+	sfx_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sfx_lbl.add_theme_font_size_override("font_size", 12)
+	sfx_row.add_child(sfx_lbl)
+	var sfx_val := Label.new()
+	sfx_val.add_theme_font_size_override("font_size", 12)
+	sfx_val.add_theme_color_override("font_color", COL_CYAN)
+	sfx_row.add_child(sfx_val)
+
+	var sfx_slider := HSlider.new()
+	sfx_slider.min_value = 0.0
+	sfx_slider.max_value = 1.0
+	sfx_slider.step = 0.01
+	parent.add_child(sfx_slider)
+
+	# Lobby Music Volume slider
+	var mus_row := HBoxContainer.new()
+	parent.add_child(mus_row)
+	var mus_lbl := Label.new()
+	mus_lbl.text = "Música de Lobby:"
+	mus_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mus_lbl.add_theme_font_size_override("font_size", 12)
+	mus_row.add_child(mus_lbl)
+	var mus_val := Label.new()
+	mus_val.add_theme_font_size_override("font_size", 12)
+	mus_val.add_theme_color_override("font_color", COL_AMBER)
+	mus_row.add_child(mus_val)
+
+	var mus_slider := HSlider.new()
+	mus_slider.min_value = 0.0
+	mus_slider.max_value = 1.0
+	mus_slider.step = 0.01
+	parent.add_child(mus_slider)
+
+	var state := {"syncing": false}
+	var sync_audio := func() -> void:
+		state["syncing"] = true
+		sfx_slider.value = GameState.sfx_volume
+		var sp := int(round(GameState.sfx_volume * 100.0))
+		sfx_val.text = "SILENCIADO" if sp <= 0 else "%d%%" % sp
+		sfx_val.add_theme_color_override("font_color", COL_CRIMSON.lightened(0.2) if sp <= 0 else COL_CYAN)
+
+		mus_slider.value = GameState.music_volume
+		var mp := int(round(GameState.music_volume * 100.0))
+		mus_val.text = "SILENCIADO" if mp <= 0 else "%d%%" % mp
+		mus_val.add_theme_color_override("font_color", COL_CRIMSON.lightened(0.2) if mp <= 0 else COL_AMBER)
+		state["syncing"] = false
+
+	sfx_slider.value_changed.connect(func(v: float) -> void:
+		if not state["syncing"]:
+			GameState.set_sfx_volume(v)
+	)
+	mus_slider.value_changed.connect(func(v: float) -> void:
+		if not state["syncing"]:
+			GameState.set_music_volume(v)
+	)
+
+	sync_audio.call()
+	return {"sync": sync_audio}

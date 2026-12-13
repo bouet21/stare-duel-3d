@@ -1,6 +1,7 @@
 extends Node
 
 signal video_settings_changed
+signal audio_settings_changed
 signal controls_changed
 
 enum Role {
@@ -77,6 +78,10 @@ var saved_shooter_skin: int = 0
 var saved_entity_skin: int = 0
 var saved_glove_skin: int = 0
 
+# Audio volumes (0.0 .. 1.0 linear, persisted in user://settings.cfg)
+var sfx_volume: float = 0.85
+var music_volume: float = 0.45
+
 # Video & performance preferences (0 = Unlimited FPS)
 var fps_limit: int = 0
 var vsync_enabled: bool = false
@@ -124,8 +129,44 @@ var blackout_xray_on: bool = true
 
 func _ready() -> void:
 	_setup_input_actions()
+	_setup_audio_buses()
 	load_user_settings()
 	apply_video_settings()
+	apply_audio_settings()
+
+
+func _setup_audio_buses() -> void:
+	for bname in [&"SFX", &"Music"]:
+		if AudioServer.get_bus_index(bname) == -1:
+			var idx := AudioServer.bus_count
+			AudioServer.add_bus(idx)
+			AudioServer.set_bus_name(idx, bname)
+			AudioServer.set_bus_send(idx, &"Master")
+
+
+func apply_audio_settings() -> void:
+	_setup_audio_buses()
+	var sfx_idx := AudioServer.get_bus_index(&"SFX")
+	if sfx_idx >= 0:
+		AudioServer.set_bus_mute(sfx_idx, sfx_volume <= 0.005)
+		AudioServer.set_bus_volume_db(sfx_idx, linear_to_db(maxf(sfx_volume, 0.001)))
+	var mus_idx := AudioServer.get_bus_index(&"Music")
+	if mus_idx >= 0:
+		AudioServer.set_bus_mute(mus_idx, music_volume <= 0.005)
+		AudioServer.set_bus_volume_db(mus_idx, linear_to_db(maxf(music_volume, 0.001)))
+	audio_settings_changed.emit()
+
+
+func set_sfx_volume(v: float) -> void:
+	sfx_volume = clampf(v, 0.0, 1.0)
+	apply_audio_settings()
+	save_user_settings()
+
+
+func set_music_volume(v: float) -> void:
+	music_volume = clampf(v, 0.0, 1.0)
+	apply_audio_settings()
+	save_user_settings()
 
 
 func load_user_settings() -> void:
@@ -147,6 +188,8 @@ func load_user_settings() -> void:
 	render_scale = clampf(float(cfg.get_value("graphics", "render_scale", 1.0)), 0.55, 1.0)
 	shadows_enabled = bool(cfg.get_value("graphics", "shadows_enabled", true))
 	glow_enabled = bool(cfg.get_value("graphics", "glow_enabled", true))
+	sfx_volume = clampf(float(cfg.get_value("audio", "sfx_volume", 0.85)), 0.0, 1.0)
+	music_volume = clampf(float(cfg.get_value("audio", "music_volume", 0.45)), 0.0, 1.0)
 
 	# Restore saved custom keybinds
 	for spec in REBINDABLE_ACTIONS:
@@ -187,6 +230,8 @@ func save_user_settings() -> void:
 	cfg.set_value("graphics", "render_scale", render_scale)
 	cfg.set_value("graphics", "shadows_enabled", shadows_enabled)
 	cfg.set_value("graphics", "glow_enabled", glow_enabled)
+	cfg.set_value("audio", "sfx_volume", sfx_volume)
+	cfg.set_value("audio", "music_volume", music_volume)
 
 	for spec in REBINDABLE_ACTIONS:
 		var act: StringName = spec["action"]
