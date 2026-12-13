@@ -769,7 +769,8 @@ func update_player_state(data: Dictionary) -> void:
 			_last_hp_key = hp_k
 			_hp_lbl.text = "∞ INMORTAL"
 			_hp_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.2))
-		var ammo_k := "FRZ" if is_frozen else ("POT" if m == GameState.GameMode.HOT_POTATO else ("TAGM" if is_tag else "MEL"))
+		var e_fl := ("_F1" if flash_on else "_F0") if GameState.is_blackout_mode(m) else ""
+		var ammo_k := ("FRZ" if is_frozen else ("POT" if m == GameState.GameMode.HOT_POTATO else ("TAGM" if is_tag else "MEL"))) + e_fl
 		if ammo_k != _last_ammo_key:
 			_last_ammo_key = ammo_k
 			if is_frozen:
@@ -778,6 +779,9 @@ func update_player_state(data: Dictionary) -> void:
 			elif m == GameState.GameMode.HOT_POTATO:
 				_ammo_lbl.text = "¡PASA LA PATATA!"
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			elif GameState.is_blackout_mode(m):
+				_ammo_lbl.text = "VISIÓN · %s" % ("🔦 ON" if flash_on else "🔦 OFF")
+				_ammo_lbl.add_theme_color_override("font_color", Color(1.0, 0.55, 0.58) if flash_on else UiTheme.COL_TEXT_SUB)
 			else:
 				_ammo_lbl.text = "¡PILLAR!" if is_tag else "CUERPO A CUERPO"
 				_ammo_lbl.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85))

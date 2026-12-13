@@ -156,6 +156,7 @@ var _hit_sfx_player: AudioStreamPlayer = null
 var _kill_sfx_player: AudioStreamPlayer = null
 var _tactical_flashlight: SpotLight3D = null
 var _entity_night_glow: OmniLight3D = null
+var _entity_vision_beam: SpotLight3D = null
 var _viewmodel_fill_light: OmniLight3D = null
 
 
@@ -211,15 +212,30 @@ func _setup_local_horror_lights() -> void:
 	_tactical_flashlight.shadow_enabled = false
 	camera.add_child(_tactical_flashlight)
 
-	# 2. Subtle close-range spectral vision aura when playing as the Entity in dark arenas
+	# 2. Spectral night-vision aura + wide crimson vision beam when playing as the Entity (local-only!)
 	_entity_night_glow = OmniLight3D.new()
 	_entity_night_glow.name = "EntityNightVision"
-	_entity_night_glow.light_color = Color(0.95, 0.32, 0.38)
+	_entity_night_glow.light_color = Color(1.0, 0.36, 0.40)
 	_entity_night_glow.light_energy = 0.75
-	_entity_night_glow.omni_range = 14.0
+	_entity_night_glow.omni_range = 16.0
+	_entity_night_glow.omni_attenuation = 0.85
 	_entity_night_glow.light_cull_mask = 1
 	_entity_night_glow.visible = false
 	camera.add_child(_entity_night_glow)
+
+	_entity_vision_beam = SpotLight3D.new()
+	_entity_vision_beam.name = "EntityVisionBeam"
+	_entity_vision_beam.position = Vector3(0.0, 0.0, -0.10)
+	_entity_vision_beam.light_color = Color(1.0, 0.44, 0.46)
+	_entity_vision_beam.light_energy = 7.5
+	_entity_vision_beam.spot_range = 34.0
+	_entity_vision_beam.spot_angle = 56.0
+	_entity_vision_beam.spot_angle_attenuation = 0.45
+	_entity_vision_beam.spot_attenuation = 0.72
+	_entity_vision_beam.light_cull_mask = 1
+	_entity_vision_beam.shadow_enabled = false
+	_entity_vision_beam.visible = false
+	camera.add_child(_entity_vision_beam)
 
 	# 3. Soft Layer-3-only fill light so CS2 Sport Gloves & USP-S stay crisp & readable in dark rooms!
 	_viewmodel_fill_light = OmniLight3D.new()
@@ -382,11 +398,6 @@ func apply_role_appearance() -> void:
 		var xray_ok := (role == GameState.Role.ENTITY) and ((not GameState.is_blackout_mode()) or GameState.blackout_xray_on)
 		camera.cull_mask = (1 | 2) if xray_ok else 1
 		_update_flashlight_visuals()
-		if _entity_night_glow != null:
-			var deep_dark := GameState.is_deep_blackout_mode()
-			_entity_night_glow.visible = is_alive and (role == GameState.Role.ENTITY)
-			_entity_night_glow.light_energy = 0.42 if deep_dark else 0.75
-			_entity_night_glow.omni_range = 9.5 if deep_dark else 14.0
 	else:
 		visuals_root.visible = is_alive
 		character_rig_root.visible = is_alive and (_cloak_timer <= 0.0)
@@ -406,16 +417,26 @@ func get_pistol_reload_time() -> float:
 func _update_flashlight_visuals() -> void:
 	var is_blackout := GameState.is_blackout_mode()
 	var is_deep := GameState.is_deep_blackout_mode()
-	var show_light := is_alive and not is_downed and (role == GameState.Role.SHOOTER) and flashlight_on
+	var show_shooter_light := is_alive and not is_downed and (role == GameState.Role.SHOOTER) and flashlight_on
+	var show_entity_light := is_alive and (role == GameState.Role.ENTITY) and flashlight_on
 	if _is_local_authority():
 		if _tactical_flashlight != null:
-			_tactical_flashlight.visible = show_light
+			_tactical_flashlight.visible = show_shooter_light
 			_tactical_flashlight.light_energy = 9.5 if is_deep else (5.4 if is_blackout else 2.6)
 			_tactical_flashlight.spot_range = 32.0 if is_deep else (34.0 if is_blackout else 28.0)
 			_tactical_flashlight.spot_angle = 32.0 if is_deep else (34.0 if is_blackout else 36.0)
 			_tactical_flashlight.spot_attenuation = 0.90 if is_deep else 1.2
+		if _entity_night_glow != null:
+			_entity_night_glow.visible = show_entity_light
+			_entity_night_glow.light_energy = 1.65 if is_deep else (1.25 if is_blackout else 0.75)
+			_entity_night_glow.omni_range = 18.0 if is_blackout else 14.0
+		if _entity_vision_beam != null:
+			_entity_vision_beam.visible = show_entity_light
+			_entity_vision_beam.light_energy = 8.5 if is_deep else (5.5 if is_blackout else 1.8)
+			_entity_vision_beam.spot_range = 34.0 if is_blackout else 24.0
+			_entity_vision_beam.spot_angle = 56.0 if is_blackout else 48.0
 	else:
-		if is_blackout and show_light:
+		if is_blackout and show_shooter_light:
 			if _remote_flashlight == null:
 				_remote_flashlight = SpotLight3D.new()
 				_remote_flashlight.name = "RemoteFlashlight"
@@ -1127,6 +1148,10 @@ func _process_combat_input() -> void:
 				return
 			_fire_pistol()
 	else:
+		if Input.is_action_just_pressed(&"toggle_flashlight"):
+			flashlight_on = not flashlight_on
+			_update_flashlight_visuals()
+			play_local_sfx("walljump", -9.0)
 		if Input.is_action_just_pressed(&"fire") and _fire_cooldown <= 0.0 and not is_frozen:
 			_perform_entity_melee()
 
