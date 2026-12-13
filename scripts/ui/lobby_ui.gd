@@ -82,6 +82,17 @@ var _vfov_val_lbl: Label
 var _video_sync_cb: Callable
 var _audio_sync_cb: Callable
 var _controls_sync_cb: Callable
+var _steam_invite_overlay: ColorRect
+var _steam_invite_lobby_lbl: Label
+var _steam_overlay_status_lbl: Label
+var _steam_overlay_open_btn: Button
+var _steam_friends_search: LineEdit
+var _steam_friends_list_vbox: VBoxContainer
+var _steam_friends_count_lbl: Label
+var _steam_friends_cache: Array[Dictionary] = []
+var _steam_invited_ids: Dictionary = {}
+var _steam_invite_accept_dialog: ConfirmationDialog
+var _pending_invite_lobby_id: int = 0
 
 var _updating_ui: bool = false
 var _fps_accum: float = 0.0
@@ -96,6 +107,7 @@ func _ready() -> void:
 	NetworkManager.status_message.connect(_on_status_message)
 	NetworkManager.connection_failed.connect(_on_status_message)
 	NetworkManager.steam_lobby_ready.connect(_on_steam_lobby_ready)
+	NetworkManager.steam_invite_received.connect(_on_steam_invite_received)
 	GameState.video_settings_changed.connect(_on_video_settings_changed)
 	GameState.audio_settings_changed.connect(_on_audio_settings_changed)
 	GameState.controls_changed.connect(_on_controls_changed)
@@ -117,6 +129,8 @@ func _exit_tree() -> void:
 		NetworkManager.connection_failed.disconnect(_on_status_message)
 	if NetworkManager.steam_lobby_ready.is_connected(_on_steam_lobby_ready):
 		NetworkManager.steam_lobby_ready.disconnect(_on_steam_lobby_ready)
+	if NetworkManager.steam_invite_received.is_connected(_on_steam_invite_received):
+		NetworkManager.steam_invite_received.disconnect(_on_steam_invite_received)
 	if GameState.video_settings_changed.is_connected(_on_video_settings_changed):
 		GameState.video_settings_changed.disconnect(_on_video_settings_changed)
 	if GameState.audio_settings_changed.is_connected(_on_audio_settings_changed):
@@ -370,6 +384,9 @@ func _build_ui() -> void:
 	# Settings Modal
 	_build_settings_modal()
 
+	# In-Game Steam Friends Invite Modal & Incoming Invite Accept Dialog
+	_build_steam_invite_modal()
+
 
 # ==============================================================================
 # PAGE 0: JUGAR — FORTNITE-STYLE OPEN 3D SQUAD LOBBY
@@ -438,7 +455,7 @@ func _build_play_page(parent: Control) -> void:
 	_quick_invite_btn.text = "Invitar"
 	_quick_invite_btn.custom_minimum_size = Vector2(78, 34)
 	UiTheme.style_button(_quick_invite_btn, "subtle", 12)
-	_quick_invite_btn.pressed.connect(func() -> void: NetworkManager.open_steam_invite_overlay())
+	_quick_invite_btn.pressed.connect(_open_steam_invite_modal)
 	_quick_invite_btn.visible = false
 	squad_btns.add_child(_quick_invite_btn)
 
@@ -835,7 +852,7 @@ func _build_multi_page(parent: Control) -> void:
 	_steam_invite_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_steam_invite_btn.custom_minimum_size = Vector2(0, 36)
 	UiTheme.style_button(_steam_invite_btn, "accent", 12)
-	_steam_invite_btn.pressed.connect(func() -> void: NetworkManager.open_steam_invite_overlay())
+	_steam_invite_btn.pressed.connect(_open_steam_invite_modal)
 	st_actions.add_child(_steam_invite_btn)
 
 	_steam_copy_btn = Button.new()
@@ -1091,6 +1108,272 @@ func _build_settings_modal() -> void:
 
 
 # ==============================================================================
+# IN-GAME STEAM FRIENDS INVITE MODAL (WORKS EVEN WITHOUT STEAM OVERLAY!)
+# ==============================================================================
+func _build_steam_invite_modal() -> void:
+	_steam_invite_overlay = ColorRect.new()
+	_steam_invite_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_steam_invite_overlay.color = Color(0.01, 0.014, 0.024, 0.82)
+	_steam_invite_overlay.visible = false
+	_steam_invite_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_steam_invite_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_steam_invite_overlay.add_child(center)
+
+	var card := UiTheme.make_glass_card(UiTheme.COL_CYAN, 3, 22, 18)
+	card.custom_minimum_size = Vector2(640, 560)
+	center.add_child(card)
+
+	var mv := VBoxContainer.new()
+	mv.add_theme_constant_override("separation", 10)
+	card.add_child(mv)
+
+	# Header Row
+	var top_r := HBoxContainer.new()
+	mv.add_child(top_r)
+
+	var title_lbl := Label.new()
+	title_lbl.text = "INVITAR AMIGOS DE STEAM"
+	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_lbl.add_theme_font_size_override("font_size", 19)
+	title_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_MAIN)
+	top_r.add_child(title_lbl)
+
+	var close_x := Button.new()
+	close_x.text = "✕"
+	close_x.custom_minimum_size = Vector2(36, 32)
+	UiTheme.style_button(close_x, "danger", 14)
+	close_x.pressed.connect(func() -> void: _steam_invite_overlay.visible = false)
+	top_r.add_child(close_x)
+
+	# Lobby ID + Quick Actions Pill
+	var lobby_pill := PanelContainer.new()
+	lobby_pill.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.05, 0.068, 0.105, 0.92), Color(0.22, 0.34, 0.48, 0.78), 8, 12, 8, 1))
+	mv.add_child(lobby_pill)
+
+	var lp_row := HBoxContainer.new()
+	lp_row.add_theme_constant_override("separation", 8)
+	lobby_pill.add_child(lp_row)
+
+	_steam_invite_lobby_lbl = Label.new()
+	_steam_invite_lobby_lbl.text = "Lobby ID: ---"
+	_steam_invite_lobby_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_steam_invite_lobby_lbl.add_theme_font_size_override("font_size", 12)
+	_steam_invite_lobby_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN.lightened(0.15))
+	lp_row.add_child(_steam_invite_lobby_lbl)
+
+	var copy_btn := Button.new()
+	copy_btn.text = "Copiar ID"
+	copy_btn.custom_minimum_size = Vector2(88, 30)
+	UiTheme.style_button(copy_btn, "subtle", 11)
+	copy_btn.pressed.connect(_on_copy_steam_id)
+	lp_row.add_child(copy_btn)
+
+	var refresh_btn := Button.new()
+	refresh_btn.text = "↻ Actualizar"
+	refresh_btn.custom_minimum_size = Vector2(96, 30)
+	UiTheme.style_button(refresh_btn, "subtle", 11)
+	refresh_btn.pressed.connect(_refresh_steam_friends_modal)
+	lp_row.add_child(refresh_btn)
+
+	_steam_overlay_open_btn = Button.new()
+	_steam_overlay_open_btn.text = "Overlay Steam"
+	_steam_overlay_open_btn.custom_minimum_size = Vector2(114, 30)
+	UiTheme.style_button(_steam_overlay_open_btn, "accent", 11)
+	_steam_overlay_open_btn.pressed.connect(func() -> void: NetworkManager.open_steam_invite_overlay())
+	lp_row.add_child(_steam_overlay_open_btn)
+
+	_steam_overlay_status_lbl = Label.new()
+	_steam_overlay_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_steam_overlay_status_lbl.add_theme_font_size_override("font_size", 11)
+	_steam_overlay_status_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	mv.add_child(_steam_overlay_status_lbl)
+
+	# Search Row
+	var search_row := HBoxContainer.new()
+	search_row.add_theme_constant_override("separation", 10)
+	mv.add_child(search_row)
+
+	_steam_friends_search = LineEdit.new()
+	_steam_friends_search.placeholder_text = "Buscar amigo por nombre..."
+	_steam_friends_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_steam_friends_search.custom_minimum_size = Vector2(0, 34)
+	UiTheme.style_input(_steam_friends_search)
+	_steam_friends_search.text_changed.connect(func(_t: String) -> void: _render_steam_friends_rows())
+	search_row.add_child(_steam_friends_search)
+
+	_steam_friends_count_lbl = Label.new()
+	_steam_friends_count_lbl.text = "0 en línea"
+	_steam_friends_count_lbl.add_theme_font_size_override("font_size", 11)
+	_steam_friends_count_lbl.add_theme_color_override("font_color", Color(0.45, 0.96, 0.62))
+	search_row.add_child(_steam_friends_count_lbl)
+
+	# Friends Scrollable List
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	mv.add_child(scroll)
+
+	_steam_friends_list_vbox = VBoxContainer.new()
+	_steam_friends_list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_steam_friends_list_vbox.add_theme_constant_override("separation", 6)
+	scroll.add_child(_steam_friends_list_vbox)
+
+	var close_btn := Button.new()
+	close_btn.text = "CERRAR"
+	close_btn.custom_minimum_size = Vector2(0, 36)
+	UiTheme.style_button(close_btn, "subtle", 13)
+	close_btn.pressed.connect(func() -> void: _steam_invite_overlay.visible = false)
+	mv.add_child(close_btn)
+
+	# Incoming Steam Invite Accept Dialog (works without Steam Overlay!)
+	_steam_invite_accept_dialog = ConfirmationDialog.new()
+	_steam_invite_accept_dialog.title = "Invitación de Steam"
+	_steam_invite_accept_dialog.ok_button_text = "Unirse ahora"
+	_steam_invite_accept_dialog.cancel_button_text = "Ignorar"
+	_steam_invite_accept_dialog.confirmed.connect(func() -> void:
+		if _pending_invite_lobby_id != 0:
+			var target_id := _pending_invite_lobby_id
+			_pending_invite_lobby_id = 0
+			NetworkManager.join_steam(_name_edit.text, target_id)
+	)
+	add_child(_steam_invite_accept_dialog)
+
+
+func _open_steam_invite_modal() -> void:
+	if not NetworkManager.is_steam_ready() or NetworkManager.steam_lobby_id == 0:
+		_on_status_message("Crea primero una sala de Steam para invitar amigos.")
+		return
+	_steam_friends_search.text = ""
+	_refresh_steam_friends_modal()
+	_steam_invite_overlay.visible = true
+
+
+func _refresh_steam_friends_modal() -> void:
+	_steam_invite_lobby_lbl.text = "Lobby ID: %d" % NetworkManager.steam_lobby_id
+	var overlay_ok := NetworkManager.is_steam_overlay_enabled()
+	_steam_overlay_open_btn.disabled = not overlay_ok
+	if overlay_ok:
+		_steam_overlay_status_lbl.text = "● Overlay de Steam activo · Puedes invitar aquí con 1 clic o abrir el Overlay."
+		_steam_overlay_status_lbl.add_theme_color_override("font_color", Color(0.45, 0.96, 0.62))
+	else:
+		_steam_overlay_status_lbl.text = "● Overlay de Steam inactivo (juego abierto fuera de Steam) · Invita directamente desde esta lista; a tu amigo le llegará la invitación por chat de Steam y dentro del juego."
+		_steam_overlay_status_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+
+	_steam_friends_cache = NetworkManager.get_steam_friends_list()
+	_render_steam_friends_rows()
+
+
+func _render_steam_friends_rows() -> void:
+	if _steam_friends_list_vbox == null:
+		return
+	for child in _steam_friends_list_vbox.get_children():
+		_steam_friends_list_vbox.remove_child(child)
+		child.queue_free()
+
+	var query := _steam_friends_search.text.strip_edges().to_lower() if _steam_friends_search != null else ""
+	var online_total: int = 0
+	for f in _steam_friends_cache:
+		if bool(f.get("online", false)):
+			online_total += 1
+	_steam_friends_count_lbl.text = "%d en línea · %d amigos" % [online_total, _steam_friends_cache.size()]
+
+	var shown: int = 0
+	for f in _steam_friends_cache:
+		var fname: String = str(f.get("name", ""))
+		if not query.is_empty() and not fname.to_lower().contains(query):
+			continue
+		shown += 1
+		var fid: int = int(f.get("id", 0))
+		var state: int = int(f.get("state", 0))
+		var playing_same: bool = bool(f.get("playing_same", false))
+		var playing_other: bool = bool(f.get("playing_other", false))
+		var already_invited: bool = _steam_invited_ids.has(fid)
+
+		var dot_col: Color = UiTheme.COL_TEXT_MUTED
+		var state_txt: String = "Desconectado"
+		if playing_same:
+			dot_col = UiTheme.COL_CYAN
+			state_txt = "En Stare Duel 3D"
+		elif state == 1 or state == 6:
+			dot_col = Color(0.42, 0.95, 0.58)
+			state_txt = "Jugando" if playing_other else "En línea"
+		elif state == 2:
+			dot_col = UiTheme.COL_CRIMSON.lightened(0.2)
+			state_txt = "Ocupado"
+		elif state == 3 or state == 4:
+			dot_col = UiTheme.COL_AMBER
+			state_txt = "Ausente"
+		elif state > 0:
+			dot_col = Color(0.42, 0.95, 0.58)
+			state_txt = "Conectado"
+
+		var card := PanelContainer.new()
+		var bg_c := Color(0.055, 0.072, 0.112, 0.92) if state > 0 else Color(0.032, 0.038, 0.058, 0.72)
+		var border_c := Color(0.22, 0.42, 0.56, 0.85) if playing_same else (Color(0.20, 0.28, 0.40, 0.72) if state > 0 else Color(0.14, 0.17, 0.24, 0.55))
+		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg_c, border_c, 7, 12, 7, 1))
+		_steam_friends_list_vbox.add_child(card)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		card.add_child(row)
+
+		var dot := Label.new()
+		dot.text = "●"
+		dot.add_theme_font_size_override("font_size", 13)
+		dot.add_theme_color_override("font_color", dot_col)
+		row.add_child(dot)
+
+		var info_v := VBoxContainer.new()
+		info_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info_v.add_theme_constant_override("separation", 1)
+		row.add_child(info_v)
+
+		var name_lbl := Label.new()
+		name_lbl.text = fname
+		name_lbl.add_theme_font_size_override("font_size", 13)
+		name_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_MAIN if state > 0 else UiTheme.COL_TEXT_SUB)
+		info_v.add_child(name_lbl)
+
+		var st_lbl := Label.new()
+		st_lbl.text = state_txt
+		st_lbl.add_theme_font_size_override("font_size", 10)
+		st_lbl.add_theme_color_override("font_color", dot_col)
+		info_v.add_child(st_lbl)
+
+		var inv_btn := Button.new()
+		inv_btn.text = "✓ INVITADO" if already_invited else "INVITAR"
+		inv_btn.custom_minimum_size = Vector2(104, 30)
+		UiTheme.style_button(inv_btn, "preset_active" if already_invited else ("accent" if state > 0 else "subtle"), 11)
+		inv_btn.pressed.connect(func() -> void:
+			if NetworkManager.invite_steam_friend(fid, fname):
+				_steam_invited_ids[fid] = true
+				inv_btn.text = "✓ INVITADO"
+				UiTheme.style_button(inv_btn, "preset_active", 11)
+		)
+		row.add_child(inv_btn)
+
+	if shown == 0:
+		var empty := Label.new()
+		empty.text = "No se encontraron amigos con ese nombre." if not query.is_empty() else "No hay amigos de Steam disponibles."
+		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		empty.add_theme_font_size_override("font_size", 12)
+		empty.add_theme_color_override("font_color", UiTheme.COL_TEXT_MUTED)
+		_steam_friends_list_vbox.add_child(empty)
+
+
+func _on_steam_invite_received(inviter_name: String, lobby_id: int) -> void:
+	if not visible or _steam_invite_accept_dialog == null:
+		return
+	_pending_invite_lobby_id = lobby_id
+	_steam_invite_accept_dialog.title = "Invitación de %s" % inviter_name
+	_steam_invite_accept_dialog.dialog_text = "¡%s te ha invitado a su sala de Stare Duel 3D!\n\nLobby ID: %d\n¿Quieres unirte ahora?" % [inviter_name, lobby_id]
+	_steam_invite_accept_dialog.popup_centered(Vector2i(460, 170))
+
+
+# ==============================================================================
 # NAVIGATION & STAGE LOGIC
 # ==============================================================================
 func _set_page(idx: int) -> void:
@@ -1173,6 +1456,7 @@ func _on_steam_join_pressed() -> void:
 
 
 func _on_steam_lobby_ready(lobby_id: int) -> void:
+	_steam_invited_ids.clear()
 	_steam_lobby_id_edit.text = str(lobby_id)
 	_set_net_tab(1)
 	_set_page(0)
@@ -1330,6 +1614,8 @@ func _refresh_lobby_ui() -> void:
 	_debug_btn.disabled = connected
 	_disconnect_btn.visible = connected
 	_quick_invite_btn.visible = (steam_ready and NetworkManager.steam_lobby_id != 0)
+	if _steam_invite_overlay != null and _steam_invite_overlay.visible and NetworkManager.steam_lobby_id == 0:
+		_steam_invite_overlay.visible = false
 	_quick_multi_btn.text = "🌐 SALA ACTIVA" if connected else "🌐 STEAM / LAN"
 
 	# Rebuild 3 compact squad cards

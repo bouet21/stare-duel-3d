@@ -8,6 +8,7 @@ signal connection_failed(reason: String)
 signal match_start_requested
 signal return_to_lobby_requested
 signal steam_lobby_ready(lobby_id: int)
+signal steam_invite_received(inviter_name: String, lobby_id: int)
 
 const DEFAULT_PORT: int = 7777
 const STEAM_TEST_APP_ID: int = 480 # Spacewar AppID for testing GodotSteam
@@ -95,6 +96,8 @@ func _detect_and_init_steam() -> void:
 		_steam_singleton.connect("lobby_joined", Callable(self, "_on_steam_lobby_joined"))
 	if _steam_singleton.has_signal("join_requested"):
 		_steam_singleton.connect("join_requested", Callable(self, "_on_steam_join_requested"))
+	if _steam_singleton.has_signal("lobby_invite"):
+		_steam_singleton.connect("lobby_invite", Callable(self, "_on_steam_lobby_invite"))
 
 	# Auto-join if launched from a Steam friend invite (+connect_lobby <lobby_id>)
 	call_deferred("_check_steam_cmdline_invite")
@@ -212,9 +215,93 @@ func join_steam(player_name: String, target_lobby_id: int) -> void:
 	_steam_singleton.call("joinLobby", target_lobby_id)
 
 
-func open_steam_invite_overlay() -> void:
-	if is_steam_ready() and steam_lobby_id != 0:
-		_steam_singleton.call("activateGameOverlayInviteDialog", steam_lobby_id)
+func is_steam_overlay_enabled() -> bool:
+	if not is_steam_ready() or _steam_singleton == null:
+		return false
+	if _steam_singleton.has_method("isOverlayEnabled"):
+		return bool(_steam_singleton.call("isOverlayEnabled"))
+	return false
+
+
+func open_steam_invite_overlay() -> bool:
+	if not is_steam_ready() or steam_lobby_id == 0 or _steam_singleton == null:
+		return false
+	if not is_steam_overlay_enabled():
+		status_message.emit("Overlay de Steam desactivado (ejecuta el juego desde Steam para activarlo). Usa la lista integrada de amigos.")
+		return false
+	_steam_singleton.call("activateGameOverlayInviteDialog", steam_lobby_id)
+	return true
+
+
+func get_steam_friends_list() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if not is_steam_ready() or _steam_singleton == null:
+		return result
+	if not _steam_singleton.has_method("getFriendCount") or not _steam_singleton.has_method("getFriendByIndex"):
+		return result
+
+	# FRIEND_FLAG_IMMEDIATE = 4 (regular Steam friends)
+	var count: int = int(_steam_singleton.call("getFriendCount", 4))
+	var has_game_fn: bool = _steam_singleton.has_method("getFriendGamePlayed")
+	for i in range(count):
+		var fid: int = int(_steam_singleton.call("getFriendByIndex", i, 4))
+		if fid == 0 or fid == steam_id:
+			continue
+		var fname: String = str(_steam_singleton.call("getFriendPersonaName", fid)).strip_edges()
+		if fname.is_empty():
+			fname = "Steam_%d" % (fid % 10000)
+		var state: int = int(_steam_singleton.call("getFriendPersonaState", fid))
+		var playing_same_game: bool = false
+		var playing_other_game: bool = false
+		if has_game_fn and state > 0:
+			var ginfo: Variant = _steam_singleton.call("getFriendGamePlayed", fid)
+			if ginfo is Dictionary:
+				var gid: int = int(ginfo.get("id", 0))
+				if gid == STEAM_TEST_APP_ID:
+					playing_same_game = true
+				elif gid > 0:
+					playing_other_game = true
+		var sort_rank: int = 3
+		if playing_same_game:
+			sort_rank = 0
+		elif state == 1 or state == 6:
+			sort_rank = 1
+		elif state > 0:
+			sort_rank = 2
+		result.append({
+			"id": fid,
+			"name": fname,
+			"state": state,
+			"online": state > 0,
+			"playing_same": playing_same_game,
+			"playing_other": playing_other_game,
+			"sort_rank": sort_rank,
+		})
+
+	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ra: int = int(a["sort_rank"])
+		var rb: int = int(b["sort_rank"])
+		if ra != rb:
+			return ra < rb
+		return str(a["name"]).to_lower() < str(b["name"]).to_lower()
+	)
+	return result
+
+
+func invite_steam_friend(friend_steam_id: int, friend_name: String = "") -> bool:
+	if not is_steam_ready() or steam_lobby_id == 0 or _steam_singleton == null:
+		status_message.emit("Crea primero una sala de Steam para poder invitar amigos.")
+		return false
+	if not _steam_singleton.has_method("inviteUserToLobby"):
+		status_message.emit("Tu versión de GodotSteam no soporta invitaciones directas.")
+		return false
+	var ok: bool = bool(_steam_singleton.call("inviteUserToLobby", steam_lobby_id, friend_steam_id))
+	var display_name: String = friend_name if not friend_name.is_empty() else str(friend_steam_id)
+	if ok:
+		status_message.emit("Invitación enviada por chat de Steam a %s." % display_name)
+	else:
+		status_message.emit("No se pudo enviar la invitación a %s." % display_name)
+	return ok
 
 
 func _on_steam_lobby_created(connect_result: int, created_lobby_id: int) -> void:
@@ -282,6 +369,18 @@ func _on_steam_lobby_joined(joined_lobby_id: int, _permissions: int, _locked: bo
 
 func _on_steam_join_requested(joined_lobby_id: int, _friend_steam_id: int) -> void:
 	join_steam(local_player_name, joined_lobby_id)
+
+
+func _on_steam_lobby_invite(inviter_steam_id: int, invited_lobby_id: int, _game_id: int) -> void:
+	if invited_lobby_id == 0 or invited_lobby_id == steam_lobby_id:
+		return
+	var inviter_name: String = "Un amigo de Steam"
+	if _steam_singleton != null and _steam_singleton.has_method("getFriendPersonaName"):
+		var raw_name: String = str(_steam_singleton.call("getFriendPersonaName", inviter_steam_id)).strip_edges()
+		if not raw_name.is_empty():
+			inviter_name = raw_name
+	status_message.emit("¡%s te ha invitado a su sala de Steam!" % inviter_name)
+	steam_invite_received.emit(inviter_name, invited_lobby_id)
 
 
 # ==============================================================================
