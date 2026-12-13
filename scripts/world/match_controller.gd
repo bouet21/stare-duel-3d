@@ -394,18 +394,7 @@ func _rpc_begin_round(
 
 
 func _host_enter_live_phase() -> void:
-	var dur := GameState.ROUND_TIME_SECONDS
-	match GameState.game_mode:
-		GameState.GameMode.TAG_PILLA:
-			dur = GameState.TAG_ROUND_TIME_SECONDS
-		GameState.GameMode.HOT_POTATO:
-			dur = GameState.HOT_POTATO_TIME_SECONDS
-		GameState.GameMode.COOP_BEACONS:
-			dur = GameState.COOP_BEACONS_TIME_SECONDS
-		GameState.GameMode.ONE_BULLET:
-			dur = 65.0
-		GameState.GameMode.CURSED_HILL:
-			dur = 120.0
+	var dur := GameState.get_effective_round_duration()
 	_rpc_enter_live_phase.rpc(dur)
 
 
@@ -1464,7 +1453,8 @@ func _host_tick_special_modes(delta: float) -> void:
 		if _mode_obj_sync_accum >= 0.20:
 			_mode_obj_sync_accum = 0.0
 			var ent_name: String = str(NetworkManager.players.get(_entity_peer_id, {}).get("name", "Ente"))
-			var prog := clampf(1.0 - (GameState.phase_timer / GameState.HOT_POTATO_TIME_SECONDS), 0.0, 1.0)
+			var hp_dur := maxf(GameState.get_effective_round_duration(), 1.0)
+			var prog := clampf(1.0 - (GameState.phase_timer / hp_dur), 0.0, 1.0)
 			_rpc_sync_mode_objective.rpc("💣 PATATA EN: %s  ·  EXPLOTA EN %.1fs" % [ent_name.to_upper(), GameState.phase_timer], prog)
 		return
 

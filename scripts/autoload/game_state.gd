@@ -111,6 +111,7 @@ const REBINDABLE_ACTIONS: Array[Dictionary] = [
 # Match configuration (set by host, synced to clients)
 var game_mode: int = GameMode.CLASSIC_DUEL
 var rounds_to_win: int = 5
+var round_duration_seconds: int = 90
 var entity_select_mode: int = EntitySelectMode.RANDOM_EACH_ROUND
 var chosen_entity_peer_id: int = 0
 var selected_map_id: int = 0
@@ -133,6 +134,29 @@ func _ready() -> void:
 	load_user_settings()
 	apply_video_settings()
 	apply_audio_settings()
+
+
+func get_default_round_duration(mode: int = -1) -> int:
+	var m := game_mode if mode < 0 else mode
+	match m:
+		GameMode.TAG_PILLA:
+			return int(TAG_ROUND_TIME_SECONDS)
+		GameMode.HOT_POTATO:
+			return int(HOT_POTATO_TIME_SECONDS)
+		GameMode.COOP_BEACONS:
+			return int(COOP_BEACONS_TIME_SECONDS)
+		GameMode.ONE_BULLET:
+			return 65
+		GameMode.CURSED_HILL:
+			return 120
+		_:
+			return int(ROUND_TIME_SECONDS)
+
+
+func get_effective_round_duration(mode: int = -1) -> float:
+	if round_duration_seconds >= 15:
+		return float(clampi(round_duration_seconds, 15, 300))
+	return float(get_default_round_duration(mode))
 
 
 func _setup_audio_buses() -> void:

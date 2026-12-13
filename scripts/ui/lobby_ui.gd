@@ -39,6 +39,7 @@ var _mode_info_dialog: AcceptDialog
 var _map_opt: OptionButton
 var _map_random_note: Label
 var _rounds_spin: SpinBox
+var _round_dur_spin: SpinBox
 var _entity_mode_opt: OptionButton
 var _entity_player_opt: OptionButton
 var _entity_player_row: HBoxContainer
@@ -507,7 +508,7 @@ func _build_play_page(parent: Control) -> void:
 	right_stack.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	right_stack.offset_left = -355
 	right_stack.offset_right = 0
-	right_stack.offset_top = -390
+	right_stack.offset_top = -432
 	right_stack.offset_bottom = 0
 	right_stack.alignment = BoxContainer.ALIGNMENT_END
 	right_stack.add_theme_constant_override("separation", 10)
@@ -590,6 +591,25 @@ func _build_play_page(parent: Control) -> void:
 	_rounds_spin.custom_minimum_size = Vector2(92, 30)
 	_rounds_spin.value_changed.connect(_on_host_setting_changed)
 	rounds_row.add_child(_rounds_spin)
+
+	# Round duration (seconds)
+	var dur_row := HBoxContainer.new()
+	dur_row.add_theme_constant_override("separation", 8)
+	rv.add_child(dur_row)
+	var dur_lbl := Label.new()
+	dur_lbl.text = "Duración de ronda:"
+	dur_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dur_lbl.add_theme_font_size_override("font_size", 12)
+	dur_row.add_child(dur_lbl)
+	_round_dur_spin = SpinBox.new()
+	_round_dur_spin.min_value = 15
+	_round_dur_spin.max_value = 300
+	_round_dur_spin.step = 5
+	_round_dur_spin.suffix = " s"
+	_round_dur_spin.value = GameState.round_duration_seconds
+	_round_dur_spin.custom_minimum_size = Vector2(92, 30)
+	_round_dur_spin.value_changed.connect(_on_round_duration_changed)
+	dur_row.add_child(_round_dur_spin)
 
 	# Entity mode
 	var emode_row := HBoxContainer.new()
@@ -1489,6 +1509,11 @@ func _on_game_mode_changed(_idx: int) -> void:
 		return
 	var mode_id := _game_mode_opt.get_selected_id()
 	GameState.game_mode = mode_id
+	GameState.round_duration_seconds = GameState.get_default_round_duration(mode_id)
+	if _round_dur_spin != null:
+		_updating_ui = true
+		_round_dur_spin.value = GameState.round_duration_seconds
+		_updating_ui = false
 	if _map_random_note != null:
 		_map_random_note.visible = GameState.is_chase_speed_mode(mode_id)
 	if GameState.is_chase_speed_mode(mode_id) and GameState.selected_map_id < 4:
@@ -1496,6 +1521,14 @@ func _on_game_mode_changed(_idx: int) -> void:
 		_updating_ui = true
 		_map_opt.selected = _map_opt.get_item_index(4)
 		_updating_ui = false
+	if NetworkManager.is_host():
+		_on_host_setting_changed()
+
+
+func _on_round_duration_changed(val: float) -> void:
+	if _updating_ui:
+		return
+	GameState.round_duration_seconds = clampi(int(round(val)), 15, 300)
 	if NetworkManager.is_host():
 		_on_host_setting_changed()
 
@@ -1513,13 +1546,14 @@ func _on_host_setting_changed(_val: Variant = null) -> void:
 	if _updating_ui or not NetworkManager.is_host():
 		return
 	var rounds := int(_rounds_spin.value)
+	var round_dur := int(_round_dur_spin.value) if _round_dur_spin != null else GameState.round_duration_seconds
 	var mode := _entity_mode_opt.get_selected_id()
 	var map_id := _map_opt.get_selected_id()
 	var gmode := _game_mode_opt.get_selected_id()
 	var chosen_id := 0
 	if _entity_player_opt.selected >= 0:
 		chosen_id = int(_entity_player_opt.get_item_metadata(_entity_player_opt.selected))
-	NetworkManager.host_update_settings(rounds, mode, chosen_id, map_id, gmode)
+	NetworkManager.host_update_settings(rounds, mode, chosen_id, map_id, gmode, round_dur)
 
 
 func _on_status_message(text: String) -> void:
@@ -1686,6 +1720,9 @@ func _refresh_lobby_ui() -> void:
 	_map_opt.disabled = connected and (not is_host)
 	_rounds_spin.value = GameState.rounds_to_win
 	_rounds_spin.editable = (not connected) or is_host
+	if _round_dur_spin != null:
+		_round_dur_spin.value = GameState.round_duration_seconds
+		_round_dur_spin.editable = (not connected) or is_host
 	_entity_mode_opt.selected = _entity_mode_opt.get_item_index(GameState.entity_select_mode)
 	_entity_mode_opt.disabled = not is_host
 
