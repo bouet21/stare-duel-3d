@@ -1319,6 +1319,21 @@ func _trigger_character_ability() -> void:
 			_speed_boost_mult = 1.22
 			_slow_timer = 0.0
 			play_local_sfx("ability_cloak", -2.0)
+		"shadow_surge":
+			# El Intruso PSX: Relentless stalker surge (+32% speed for 2.4s + 1.0s gaze immunity + forward burst)
+			_speed_boost_timer = 2.4
+			_speed_boost_mult = 1.32
+			_freeze_immune_timer = 1.0
+			_slow_timer = 0.0
+			var surge_dir := Vector3(look_dir.x, 0.0, look_dir.z).normalized()
+			if surge_dir.length_squared() < 0.01:
+				surge_dir = move_dir
+			velocity.x = surge_dir.x * 13.8
+			velocity.z = surge_dir.z * 13.8
+			if is_on_floor():
+				velocity.y = maxf(velocity.y, 2.6)
+			_air_hspeed_memory = maxf(_air_hspeed_memory, 13.8)
+			play_local_sfx("ability_dash", -2.0)
 
 	_burst_sync_ticks = 6
 	_send_network_state(1.0)

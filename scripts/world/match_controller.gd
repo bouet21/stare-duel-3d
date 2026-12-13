@@ -869,6 +869,10 @@ func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3,
 		"phase_shift":
 			fx_color = Color(0.92, 0.56, 1.0)
 			_rpc_apply_ability_status.rpc(sender_id, "cloak", 2.8, Vector3.ZERO)
+		"shadow_surge":
+			fx_color = Color(1.0, 0.24, 0.26)
+			caster.apply_ability_status("freeze_immune", 1.0)
+			_rpc_apply_ability_status.rpc(sender_id, "freeze_immune", 1.0, Vector3.ZERO)
 
 	_rpc_ability_fx.rpc(sender_id, ability_id, origin, fx_color, beam_end)
 

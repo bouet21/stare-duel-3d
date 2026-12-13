@@ -33,6 +33,7 @@ var _using_2d_tree: bool = false
 var _using_1d_tree: bool = false
 var _is_static_procedural: bool = false
 var _static_base_scale: float = 1.0
+var _base_scale_y: float = 1.0
 var _static_bob_phase: float = 0.0
 var _blend_2d: Vector2 = Vector2.ZERO
 var _blend_1d: float = 0.0
@@ -47,6 +48,7 @@ func setup(p_model_root: Node3D, p_skeleton: Skeleton3D, p_anim_player: Animatio
 	skeleton = p_skeleton
 	anim_player = p_anim_player
 	is_entity = p_is_entity
+	_base_scale_y = model_root.scale.y if model_root != null else (1.08 if is_entity else 1.0)
 	_anim_prefix = "ghost_" if is_entity else "pistol_"
 
 	if anim_player != null:
@@ -203,7 +205,7 @@ func _pick_best_anim(all_anims: PackedStringArray, candidates: Array[String]) ->
 
 func _attach_spine_aim_modifier() -> void:
 	var spine_idx := -1
-	for bone_name in ["mixamorig_Spine2", "Spine2", "UpperChest", "mixamorig_Spine1", "Spine1", "Chest"]:
+	for bone_name in ["mixamorig_Spine2", "Spine2", "UpperChest", "DEF-spine.002", "mixamorig_Spine1", "Spine1", "Chest"]:
 		spine_idx = skeleton.find_bone(bone_name)
 		if spine_idx >= 0:
 			break
@@ -270,7 +272,7 @@ func update_state(
 
 	elif _using_1d_tree and anim_tree != null:
 		if model_root != null and is_instance_valid(model_root):
-			var base_y := 1.08 if is_entity else 1.0
+			var base_y := _base_scale_y
 			model_root.scale.y = lerpf(model_root.scale.y, base_y * (0.74 if is_crouched else 1.0), minf(delta * 14.0, 1.0))
 		var target_1d := clampf(hspeed / 6.2, 0.0, 1.0)
 		_blend_1d = lerpf(_blend_1d, target_1d, minf(delta * 12.0, 1.0))

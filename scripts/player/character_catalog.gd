@@ -15,6 +15,8 @@ const USPS_SCENE: PackedScene = preload("res://assets/models/pistol-usp-s-weapon
 const GHOST_GIRL_SCENE: PackedScene = preload("res://assets/models/ghost-girl-animated/source/shabannn.fbx")
 const GHOST_HEAD_SHADER: Shader = preload("res://assets/shaders/ghost_head.gdshader")
 const GHOST_TEX_DIR: String = "res://assets/models/ghost-girl-animated/textures/"
+const CUSTOM_ENTITY_SCENE: PackedScene = preload("res://assets/models/entenuevo/source/enteneuvopormi.fbx")
+const CUSTOM_ENTITY_TEX: Texture2D = preload("res://assets/models/entenuevo/textures/psx2.png")
 
 const PISTOL_ANIM_FILES: Dictionary = {
 	"pistol_idle": "res://assets/models/agents/pistol idle.fbx",
@@ -330,10 +332,31 @@ const ENTITY_SKINS: Array[Dictionary] = [
 		"ability_cd": 9.0,
 		"ability_desc": "Invisible, baja gravedad y más velocidad inmune a ralentizaciones.",
 	},
+	{
+		"id": 8,
+		"name": "El Intruso PSX",
+		"model_type": "custom_psx",
+		"body": Color(0.28, 0.30, 0.38),
+		"dress": Color(0.22, 0.32, 0.52),
+		"hair": Color(0.45, 0.45, 0.48),
+		"eyes": Color(1.0, 0.22, 0.22),
+		"emission": Color(0.18, 0.08, 0.10),
+		"emission_energy": 0.14,
+		"translucent": false,
+		"glow_eyes": false,
+		"roughness": 0.80,
+		"metallic": 0.02,
+		"ability_id": "shadow_surge",
+		"ability_name": "Acecho PSX",
+		"ability_cd": 8.0,
+		"ability_desc": "Impulso cazador con +32% velocidad y 1s de inmunidad a miradas.",
+	},
 ]
 
 static var _cached_pistol_lib: AnimationLibrary = null
 static var _cached_ghost_lib: AnimationLibrary = null
+static var _cached_psx_entity_lib: AnimationLibrary = null
+static var _cached_psx_entity_mat: StandardMaterial3D = null
 static var _cached_ghost_tex: Dictionary = {}
 static var _cached_ghost_mats: Dictionary = {}
 static var _cached_darryl_rig_data: Dictionary = {}
@@ -1247,6 +1270,8 @@ static func _get_or_build_ghost_materials(skin: Dictionary) -> Dictionary:
 
 
 static func _build_entity_skeleton_rig(root: Node3D, skin: Dictionary) -> Dictionary:
+	if str(skin.get("model_type", "")) == "custom_psx":
+		return _build_custom_psx_entity_rig(root, skin)
 	var model := GHOST_GIRL_SCENE.instantiate() as Node3D
 	model.name = "EntityModel"
 	# Bare feet rest cleanly on Y=0 during CINEMA_4D_Main animation, face -Z, scale ~1.08 (~1.78m tall)
@@ -1307,6 +1332,94 @@ static func _build_entity_skeleton_rig(root: Node3D, skin: Dictionary) -> Dictio
 			# 50k-vert hair strands: skip shadow-map pass (vucut body still casts full human shadow -> huge GPU win!)
 			mi.set_surface_override_material(0, hair_mat)
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var rig_ctrl := CharacterRigController.new()
+	rig_ctrl.name = "RigController"
+	root.add_child(rig_ctrl)
+	rig_ctrl.setup(model, skel, anim_player, true)
+
+	return {
+		"model_root": model,
+		"skeleton": skel,
+		"anim_player": anim_player,
+		"rig_controller": rig_ctrl,
+		"is_entity": true,
+	}
+
+
+static func _get_psx_entity_anim_library(src_player: AnimationPlayer) -> AnimationLibrary:
+	if _cached_psx_entity_lib != null:
+		return _cached_psx_entity_lib
+
+	var lib := AnimationLibrary.new()
+	var walk_name := "RIG-Male_01|Walk"
+	var idle_name := "RIG-Male_01|Animations"
+	if not src_player.has_animation(walk_name):
+		for an in src_player.get_animation_list():
+			if an.to_lower().contains("walk"):
+				walk_name = an
+				break
+	if not src_player.has_animation(idle_name):
+		idle_name = walk_name
+
+	if src_player.has_animation(idle_name):
+		var idle_a := src_player.get_animation(idle_name).duplicate(true) as Animation
+		idle_a.loop_mode = Animation.LOOP_LINEAR
+		lib.add_animation("idle", idle_a)
+	if src_player.has_animation(walk_name):
+		var walk_a := src_player.get_animation(walk_name).duplicate(true) as Animation
+		walk_a.loop_mode = Animation.LOOP_LINEAR
+		lib.add_animation("walk", walk_a)
+		var run_a := walk_a.duplicate(true) as Animation
+		run_a.loop_mode = Animation.LOOP_LINEAR
+		lib.add_animation("run", run_a)
+
+	_cached_psx_entity_lib = lib
+	return _cached_psx_entity_lib
+
+
+static func _build_custom_psx_entity_rig(root: Node3D, skin: Dictionary) -> Dictionary:
+	var model := CUSTOM_ENTITY_SCENE.instantiate() as Node3D
+	model.name = "EntityModel"
+	# enteneuvopormi.fbx faces -X at ~0.84m height -> rotate -90 deg Y to face -Z (forward) and scale 2.12x (~1.79m tall)
+	model.rotation.y = -PI * 0.5
+	model.scale = Vector3(2.12, 2.12, 2.12)
+	model.position = Vector3.ZERO
+	root.add_child(model)
+
+	var empty_n := model.get_node_or_null("Empty")
+	if empty_n != null:
+		empty_n.queue_free()
+
+	var skel := model.find_child("Skeleton3D", true, false) as Skeleton3D
+	var anim_player := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if anim_player != null:
+		var psx_lib := _get_psx_entity_anim_library(anim_player)
+		for lib_name in anim_player.get_animation_library_list():
+			anim_player.remove_animation_library(lib_name)
+		anim_player.add_animation_library("", psx_lib)
+
+	if _cached_psx_entity_mat == null:
+		_cached_psx_entity_mat = StandardMaterial3D.new()
+		_cached_psx_entity_mat.albedo_texture = CUSTOM_ENTITY_TEX
+		_cached_psx_entity_mat.albedo_color = Color(1.0, 1.0, 1.0)
+		_cached_psx_entity_mat.roughness = float(skin.get("roughness", 0.80))
+		_cached_psx_entity_mat.metallic = float(skin.get("metallic", 0.02))
+		_cached_psx_entity_mat.rim_enabled = true
+		_cached_psx_entity_mat.rim = 0.35
+		_cached_psx_entity_mat.rim_tint = 0.6
+		_cached_psx_entity_mat.emission_enabled = true
+		_cached_psx_entity_mat.emission = Color(0.08, 0.06, 0.08)
+		_cached_psx_entity_mat.emission_energy_multiplier = 0.12
+
+	for m_node in model.find_children("*", "MeshInstance3D", true, false):
+		var mi := m_node as MeshInstance3D
+		mi.layers = 1
+		mi.extra_cull_margin = 0.5
+		mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		if mi.mesh != null:
+			for si in range(mi.mesh.get_surface_count()):
+				mi.set_surface_override_material(si, _cached_psx_entity_mat)
 
 	var rig_ctrl := CharacterRigController.new()
 	rig_ctrl.name = "RigController"
