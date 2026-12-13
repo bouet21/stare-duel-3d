@@ -301,6 +301,7 @@ func configure_for_round(
 	global_transform = spawn_transform
 	reset_physics_interpolation()
 	_net_target_pos = global_position
+	_net_target_vel = Vector3.ZERO
 	_view_yaw = spawn_transform.basis.get_euler().y
 	_view_pitch = 0.0
 	_net_target_yaw = _view_yaw
@@ -484,8 +485,34 @@ func swap_role_live(new_role: int, stun_seconds: float = 0.0) -> void:
 	apply_role_appearance()
 
 
-@rpc("authority", "call_local", "reliable")
-func _rpc_set_flashlight(on: bool) -> void:
+func _set_local_flashlight(on: bool) -> void:
+	flashlight_on = on
+	_update_flashlight_visuals()
+	if multiplayer.multiplayer_peer == null or NetworkManager.players.size() <= 1:
+		return
+	if NetworkManager.is_host():
+		_rpc_host_relay_flashlight.rpc(on)
+	else:
+		_rpc_client_set_flashlight.rpc_id(1, on)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_set_flashlight(on: bool) -> void:
+	if not NetworkManager.is_host():
+		return
+	if multiplayer.get_remote_sender_id() != peer_id:
+		return
+	flashlight_on = on
+	_update_flashlight_visuals()
+	for other_pid in multiplayer.get_peers():
+		if other_pid != peer_id:
+			_rpc_host_relay_flashlight.rpc_id(other_pid, on)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_host_relay_flashlight(on: bool) -> void:
+	if multiplayer.get_remote_sender_id() != 1 or _is_local_authority():
+		return
 	flashlight_on = on
 	_update_flashlight_visuals()
 
@@ -1047,7 +1074,7 @@ func _process_combat_input() -> void:
 	if role == GameState.Role.SHOOTER:
 		# Tactical Flashlight toggle (essential in Apagón mode, available anytime!)
 		if Input.is_action_just_pressed(&"toggle_flashlight"):
-			_rpc_set_flashlight.rpc(not flashlight_on)
+			_set_local_flashlight(not flashlight_on)
 			play_local_sfx("walljump", -9.0)
 
 		# In Pilla-Pilla & Patata Caliente, Runners do not shoot — pure parkour, abilities & gaze-freeze!
@@ -1457,7 +1484,7 @@ func _emit_hud_state() -> void:
 
 
 # ==============================================================================
-# NETWORK STATE SYNC
+# NETWORK STATE SYNC (EXPLICIT HOST-RELAYED SO 3+ CLIENTS ALWAYS SYNC ON STEAM & LAN)
 # ==============================================================================
 func _send_network_state(delta: float) -> void:
 	if multiplayer.multiplayer_peer == null or NetworkManager.players.size() <= 1:
@@ -1466,11 +1493,32 @@ func _send_network_state(delta: float) -> void:
 	if _net_sync_accum < (1.0 / 45.0):
 		return
 	_net_sync_accum = 0.0
-	_rpc_sync_transform.rpc(global_position, velocity, _view_yaw, _view_pitch, is_crouched)
+	if NetworkManager.is_host():
+		_rpc_host_relay_transform.rpc(global_position, velocity, _view_yaw, _view_pitch, is_crouched)
+	else:
+		_rpc_client_send_transform.rpc_id(1, global_position, velocity, _view_yaw, _view_pitch, is_crouched)
 
 
-@rpc("authority", "call_remote", "unreliable_ordered")
-func _rpc_sync_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool) -> void:
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_client_send_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool) -> void:
+	if not NetworkManager.is_host():
+		return
+	if multiplayer.get_remote_sender_id() != peer_id:
+		return
+	_apply_net_transform(pos, vel, yaw, pitch, crouched)
+	for other_pid in multiplayer.get_peers():
+		if other_pid != peer_id:
+			_rpc_host_relay_transform.rpc_id(other_pid, pos, vel, yaw, pitch, crouched)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_host_relay_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool) -> void:
+	if multiplayer.get_remote_sender_id() != 1 or _is_local_authority():
+		return
+	_apply_net_transform(pos, vel, yaw, pitch, crouched)
+
+
+func _apply_net_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool) -> void:
 	_net_target_pos = pos
 	_net_target_vel = vel
 	_net_target_yaw = yaw

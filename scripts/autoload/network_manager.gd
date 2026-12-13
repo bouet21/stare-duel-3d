@@ -323,6 +323,9 @@ func _on_steam_lobby_created(connect_result: int, created_lobby_id: int) -> void
 		connection_failed.emit("No se pudo instanciar SteamMultiplayerPeer.")
 		disconnect_session()
 		return
+	peer.set("server_relay", true)
+	peer.set("no_nagle", true)
+	peer.set("no_delay", true)
 
 	var err: int = int(peer.call("create_host", 0))
 	if err != OK:
@@ -355,6 +358,9 @@ func _on_steam_lobby_joined(joined_lobby_id: int, _permissions: int, _locked: bo
 		connection_failed.emit("No se pudo instanciar SteamMultiplayerPeer cliente.")
 		disconnect_session()
 		return
+	peer.set("server_relay", true)
+	peer.set("no_nagle", true)
+	peer.set("no_delay", true)
 
 	var err: int = int(peer.call("create_client", owner_steam_id, 0))
 	if err != OK:
