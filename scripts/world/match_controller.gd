@@ -682,7 +682,7 @@ func _respawn_practice_dummy_later(dummy_id: int) -> void:
 
 
 @rpc("any_peer", "call_local", "reliable")
-func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3) -> void:
+func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3, teleport_epoch: int = 0) -> void:
 	if not NetworkManager.is_host():
 		return
 	if GameState.current_phase != GameState.MatchPhase.LIVE:
@@ -717,7 +717,7 @@ func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3)
 					continue
 				if (GameState.is_chase_speed_mode() or GameState.game_mode == GameState.GameMode.COOP_BEACONS) and target.role != GameState.Role.ENTITY:
 					continue
-				var delta_v := (target.global_position + Vector3(0.0, 1.0, 0.0)) - origin
+				var delta_v := (target.get_authoritative_position() + Vector3(0.0, 1.0, 0.0)) - origin
 				if delta_v.length() <= 9.0:
 					var push := Vector3(delta_v.x, 0.0, delta_v.z).normalized() * 10.5 + Vector3(0.0, 3.8, 0.0)
 					_rpc_apply_ability_status.rpc(pid, "slow", 1.6, push)
@@ -727,9 +727,10 @@ func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3)
 		"time_rewind":
 			fx_color = Color(0.28, 0.96, 1.0)
 			beam_end = look_dir # Carries the restored rewind point!
+			caster.apply_server_teleport_snap(look_dir - Vector3(0.0, 1.0, 0.0), teleport_epoch)
 		"acid_zone":
 			fx_color = Color(0.45, 1.0, 0.28)
-			var z_pos := caster.global_position
+			var z_pos := caster.get_authoritative_position()
 			_hazard_zones.append({
 				"pos": z_pos,
 				"radius": 4.2,
@@ -756,15 +757,17 @@ func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3)
 				var target := spawned_players[pid] as PlayerController
 				if target == null or not target.is_alive or target.role != GameState.Role.SHOOTER:
 					continue
-				if target.global_position.distance_to(caster.global_position) <= 10.0:
+				if target.get_authoritative_position().distance_to(caster.get_authoritative_position()) <= 10.0:
 					_rpc_apply_ability_status.rpc(pid, "slow", 2.2, Vector3.ZERO)
 		"void_blink":
 			fx_color = Color(0.82, 0.28, 1.0)
+			beam_end = look_dir
+			caster.apply_server_teleport_snap(look_dir - Vector3(0.0, 1.0, 0.0), teleport_epoch)
 		"lightning_chain":
 			fx_color = Color(1.0, 0.92, 0.20)
 		"plague_cloud":
 			fx_color = Color(0.32, 0.95, 0.20)
-			var p_pos := caster.global_position
+			var p_pos := caster.get_authoritative_position()
 			_hazard_zones.append({
 				"pos": p_pos,
 				"radius": 5.5,
@@ -787,7 +790,7 @@ func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3)
 				var t_p := spawned_players[pid] as PlayerController
 				if t_p == null or not t_p.is_alive or t_p.role != GameState.Role.SHOOTER:
 					continue
-				var t_center := t_p.global_position + Vector3(0.0, 1.0, 0.0)
+				var t_center := t_p.get_authoritative_position() + Vector3(0.0, 1.0, 0.0)
 				var to_t := t_center - origin
 				var dist := to_t.length()
 				if dist < 1.2 or dist > best_d:
@@ -801,7 +804,7 @@ func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3)
 				best_d = dist
 				best_t = t_p
 			if best_t != null:
-				var target_c := best_t.global_position + Vector3(0.0, 1.0, 0.0)
+				var target_c := best_t.get_authoritative_position() + Vector3(0.0, 1.0, 0.0)
 				var yank_dir := (origin - target_c).normalized()
 				var yank_vel := Vector3(yank_dir.x * 13.5, 4.2, yank_dir.z * 13.5)
 				_rpc_apply_ability_status.rpc(best_t.peer_id, "pull", 0.9, yank_vel)
@@ -916,6 +919,10 @@ func request_entity_melee(origin: Vector3, look_dir: Vector3) -> void:
 	_rpc_entity_melee_anim.rpc(entity_id)
 
 	var dir := look_dir.normalized()
+	var auth_eye := entity.get_authoritative_position() + Vector3(0.0, PlayerController.CROUCH_EYE_Y if entity.is_crouched else PlayerController.STAND_EYE_Y, 0.0)
+	var check_origin := origin
+	if check_origin.distance_to(auth_eye) > 1.35:
+		check_origin = auth_eye
 	var space_state := get_world_3d().direct_space_state
 	var best_victim: PlayerController = null
 	var best_dist: float = ENTITY_MELEE_RANGE
@@ -928,8 +935,8 @@ func request_entity_melee(origin: Vector3, look_dir: Vector3) -> void:
 		if candidate == null or not candidate.is_alive or candidate.is_downed or candidate.role != GameState.Role.SHOOTER:
 			continue
 
-		var target_center := candidate.global_position + Vector3(0.0, 1.0, 0.0)
-		var to_target := target_center - origin
+		var target_center := candidate.get_authoritative_position() + Vector3(0.0, 1.0, 0.0)
+		var to_target := target_center - check_origin
 		var dist := to_target.length()
 		if dist > best_dist:
 			continue
@@ -937,7 +944,7 @@ func request_entity_melee(origin: Vector3, look_dir: Vector3) -> void:
 			continue
 
 		# Make sure no wall is between Entity and Shooter
-		var wall_q := PhysicsRayQueryParameters3D.create(origin, target_center, 1)
+		var wall_q := PhysicsRayQueryParameters3D.create(check_origin, target_center, 1)
 		if not space_state.intersect_ray(wall_q).is_empty():
 			continue
 

@@ -131,6 +131,8 @@ var _net_target_vel: Vector3 = Vector3.ZERO
 var _net_target_yaw: float = 0.0
 var _net_target_pitch: float = 0.0
 var _net_sync_accum: float = 0.0
+var _burst_sync_ticks: int = 0
+var _net_teleport_epoch: int = 0
 
 var match_controller: Node = null
 var viewmodel_camera: Camera3D = null
@@ -302,6 +304,8 @@ func configure_for_round(
 	reset_physics_interpolation()
 	_net_target_pos = global_position
 	_net_target_vel = Vector3.ZERO
+	_net_teleport_epoch = 0
+	_burst_sync_ticks = 0
 	_view_yaw = spawn_transform.basis.get_euler().y
 	_view_pitch = 0.0
 	_net_target_yaw = _view_yaw
@@ -1171,6 +1175,7 @@ func _trigger_character_ability() -> void:
 			play_local_sfx("ability_pulse", -2.0)
 		"void_blink":
 			# Sombra del Vacío: Instant blink teleport up to 11m along aim (safe wall stop)
+			var old_blink_pos := global_position + Vector3(0.0, 1.0, 0.0)
 			var space := get_world_3d().direct_space_state
 			var start_p := camera.global_position
 			var max_dist := 11.0
@@ -1195,6 +1200,10 @@ func _trigger_character_ability() -> void:
 			reset_physics_interpolation()
 			velocity.y = maxf(velocity.y, 1.5)
 			play_local_sfx("ability_blink", -2.0)
+			_send_teleport_snap_now()
+			if match_controller != null:
+				match_controller.request_use_ability.rpc_id(1, ab_id, old_blink_pos, global_position + Vector3(0.0, 1.0, 0.0), _net_teleport_epoch)
+				return
 		"grapple_pull":
 			# Darryl Dorado VIP: Grapple cable pulls player toward aimed wall/bridge up to 22m!
 			var space_g := get_world_3d().direct_space_state
@@ -1219,6 +1228,8 @@ func _trigger_character_ability() -> void:
 			_has_walljumped_in_air = false
 			_air_hspeed_memory = Vector2(velocity.x, velocity.z).length()
 			play_local_sfx("ability_dash", -2.0)
+			_burst_sync_ticks = 6
+			_send_network_state(1.0)
 			if match_controller != null:
 				match_controller.request_use_ability.rpc_id(1, ab_id, start_g, hit_pt)
 				return
@@ -1234,8 +1245,9 @@ func _trigger_character_ability() -> void:
 			_speed_boost_mult = 1.20
 			velocity = Vector3(0.0, 1.8, 0.0)
 			play_local_sfx("ability_blink", -2.0)
+			_send_teleport_snap_now()
 			if match_controller != null:
-				match_controller.request_use_ability.rpc_id(1, ab_id, old_pos, global_position + Vector3(0.0, 1.0, 0.0))
+				match_controller.request_use_ability.rpc_id(1, ab_id, old_pos, global_position + Vector3(0.0, 1.0, 0.0), _net_teleport_epoch)
 				return
 		"acid_zone":
 			# Agente Tóxico: Drops persistent slowing acid pool on the ground
@@ -1276,6 +1288,8 @@ func _trigger_character_ability() -> void:
 			_slow_timer = 0.0
 			play_local_sfx("ability_cloak", -2.0)
 
+	_burst_sync_ticks = 6
+	_send_network_state(1.0)
 	if match_controller != null:
 		match_controller.request_use_ability.rpc_id(1, ab_id, global_position + Vector3(0.0, 1.0, 0.0), look_dir)
 
@@ -1305,6 +1319,7 @@ func apply_spring_launch(launch_vel: Vector3, keep_horizontal_momentum: bool = t
 
 	velocity.y = maxf(velocity.y * 0.15 + launch_vel.y, launch_vel.y)
 	_air_hspeed_memory = maxf(_air_hspeed_memory, Vector2(velocity.x, velocity.z).length())
+	_burst_sync_ticks = 5
 	play_local_sfx("spring_bounce", -2.5)
 
 
@@ -1486,50 +1501,130 @@ func _emit_hud_state() -> void:
 # ==============================================================================
 # NETWORK STATE SYNC (EXPLICIT HOST-RELAYED SO 3+ CLIENTS ALWAYS SYNC ON STEAM & LAN)
 # ==============================================================================
+func get_authoritative_position() -> Vector3:
+	if _is_local_authority() or peer_id >= 9000:
+		return global_position
+	return _net_target_pos
+
+
+func apply_server_teleport_snap(new_feet_pos: Vector3, epoch: int = 0) -> void:
+	if epoch < _net_teleport_epoch:
+		return
+	if epoch > _net_teleport_epoch:
+		_net_teleport_epoch = epoch
+	if not _is_local_authority():
+		global_position = new_feet_pos
+		_net_target_pos = new_feet_pos
+		reset_physics_interpolation()
+	if NetworkManager.is_host() and multiplayer.multiplayer_peer != null:
+		for other_pid in multiplayer.get_peers():
+			if other_pid != peer_id:
+				_rpc_host_relay_snap_transform.rpc_id(other_pid, new_feet_pos, velocity, _view_yaw, _view_pitch, is_crouched, _net_teleport_epoch)
+
+
+func _send_teleport_snap_now() -> void:
+	_net_teleport_epoch += 1
+	if _is_local_authority():
+		head_pivot.global_position = global_position + Vector3(0.0, _smooth_eye_y, 0.0)
+	_net_target_pos = global_position
+	_burst_sync_ticks = 4
+	if multiplayer.multiplayer_peer == null or NetworkManager.players.size() <= 1:
+		return
+	if NetworkManager.is_host():
+		_rpc_host_relay_snap_transform.rpc(global_position, velocity, _view_yaw, _view_pitch, is_crouched, _net_teleport_epoch)
+	else:
+		_rpc_client_snap_transform.rpc_id(1, global_position, velocity, _view_yaw, _view_pitch, is_crouched, _net_teleport_epoch)
+
+
 func _send_network_state(delta: float) -> void:
 	if multiplayer.multiplayer_peer == null or NetworkManager.players.size() <= 1:
 		return
-	_net_sync_accum += delta
-	if _net_sync_accum < (1.0 / 45.0):
-		return
-	_net_sync_accum = 0.0
-	if NetworkManager.is_host():
-		_rpc_host_relay_transform.rpc(global_position, velocity, _view_yaw, _view_pitch, is_crouched)
+	if _burst_sync_ticks > 0:
+		_burst_sync_ticks -= 1
+		_net_sync_accum = 0.0
 	else:
-		_rpc_client_send_transform.rpc_id(1, global_position, velocity, _view_yaw, _view_pitch, is_crouched)
+		_net_sync_accum += delta
+		if _net_sync_accum < (1.0 / 45.0):
+			return
+		_net_sync_accum = 0.0
+	if NetworkManager.is_host():
+		_rpc_host_relay_transform.rpc(global_position, velocity, _view_yaw, _view_pitch, is_crouched, _net_teleport_epoch)
+	else:
+		_rpc_client_send_transform.rpc_id(1, global_position, velocity, _view_yaw, _view_pitch, is_crouched, _net_teleport_epoch)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _rpc_client_send_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool) -> void:
+func _rpc_client_send_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool, epoch: int = 0) -> void:
 	if not NetworkManager.is_host():
 		return
 	if multiplayer.get_remote_sender_id() != peer_id:
 		return
-	_apply_net_transform(pos, vel, yaw, pitch, crouched)
+	if epoch < _net_teleport_epoch:
+		return
+	_apply_net_transform(pos, vel, yaw, pitch, crouched, false, epoch)
 	for other_pid in multiplayer.get_peers():
 		if other_pid != peer_id:
-			_rpc_host_relay_transform.rpc_id(other_pid, pos, vel, yaw, pitch, crouched)
+			_rpc_host_relay_transform.rpc_id(other_pid, pos, vel, yaw, pitch, crouched, _net_teleport_epoch)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _rpc_host_relay_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool) -> void:
+func _rpc_host_relay_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool, epoch: int = 0) -> void:
 	if multiplayer.get_remote_sender_id() != 1 or _is_local_authority():
 		return
-	_apply_net_transform(pos, vel, yaw, pitch, crouched)
+	if epoch < _net_teleport_epoch:
+		return
+	_apply_net_transform(pos, vel, yaw, pitch, crouched, false, epoch)
 
 
-func _apply_net_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool) -> void:
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_snap_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool, epoch: int = 0) -> void:
+	if not NetworkManager.is_host():
+		return
+	if multiplayer.get_remote_sender_id() != peer_id:
+		return
+	if epoch < _net_teleport_epoch:
+		return
+	_apply_net_transform(pos, vel, yaw, pitch, crouched, true, epoch)
+	for other_pid in multiplayer.get_peers():
+		if other_pid != peer_id:
+			_rpc_host_relay_snap_transform.rpc_id(other_pid, pos, vel, yaw, pitch, crouched, _net_teleport_epoch)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_host_relay_snap_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool, epoch: int = 0) -> void:
+	if multiplayer.get_remote_sender_id() != 1 or _is_local_authority():
+		return
+	if epoch < _net_teleport_epoch:
+		return
+	_apply_net_transform(pos, vel, yaw, pitch, crouched, true, epoch)
+
+
+func _apply_net_transform(pos: Vector3, vel: Vector3, yaw: float, pitch: float, crouched: bool, force_snap: bool = false, epoch: int = 0) -> void:
+	if epoch < _net_teleport_epoch:
+		return
+	var epoch_bumped := (epoch > _net_teleport_epoch)
+	if epoch_bumped:
+		_net_teleport_epoch = epoch
+	var should_snap := force_snap or epoch_bumped or (global_position.distance_squared_to(pos) > 10.24)
 	_net_target_pos = pos
 	_net_target_vel = vel
 	_net_target_yaw = yaw
 	_net_target_pitch = pitch
+	if should_snap:
+		global_position = pos
+		velocity = vel
+		_view_yaw = yaw
+		_view_pitch = pitch
+		rotation.y = yaw
+		head_pivot.rotation.x = pitch
+		reset_physics_interpolation()
 	if crouched != is_crouched:
 		is_crouched = crouched
 		_apply_crouch_geometry(crouched)
 
 
 func _interpolate_remote(delta: float) -> void:
-	var t := clampf(delta * 20.0, 0.0, 1.0)
+	var t := clampf(delta * 26.0, 0.0, 1.0)
 	global_position = global_position.lerp(_net_target_pos, t)
 	velocity = _net_target_vel
 	_view_yaw = lerp_angle(_view_yaw, _net_target_yaw, t)
