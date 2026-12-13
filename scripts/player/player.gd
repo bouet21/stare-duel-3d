@@ -572,6 +572,7 @@ func set_frozen_state(frozen: bool) -> void:
 			_frozen_saved_air_hspeed = maxf(_air_hspeed_memory, Vector2(velocity.x, velocity.z).length())
 			if _is_local_authority():
 				play_local_sfx("freeze", -6.0)
+				GameState.rumble_gamepad(0.55, 0.45, 0.14)
 		velocity = Vector3.ZERO
 	elif changed:
 		# Unpause momentum cleanly the instant the Shooter looks away!
@@ -631,13 +632,19 @@ func _unhandled_input(event: InputEvent) -> void:
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		return
 
-	# While dead, clicking Left/Right mouse or pressing Jump cycles spectated alive players!
+	# While dead, clicking Left/Right mouse or pressing Jump / LB / RB cycles spectated alive players!
 	if not is_alive:
 		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 			var mb := (event as InputEventMouseButton).button_index
 			if mb == MOUSE_BUTTON_LEFT:
 				_cycle_spectate_target(1)
 			elif mb == MOUSE_BUTTON_RIGHT:
+				_cycle_spectate_target(-1)
+		elif event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed:
+			var jb := (event as InputEventJoypadButton).button_index
+			if jb == JOY_BUTTON_RIGHT_SHOULDER or jb == JOY_BUTTON_A:
+				_cycle_spectate_target(1)
+			elif jb == JOY_BUTTON_LEFT_SHOULDER:
 				_cycle_spectate_target(-1)
 		elif event.is_action_pressed(&"jump"):
 			_cycle_spectate_target(1)
@@ -665,6 +672,7 @@ func _process(delta: float) -> void:
 		return
 	if role == GameState.Role.ENTITY and GameState.is_blackout_mode():
 		camera.cull_mask = (1 | 2) if GameState.blackout_xray_on else 1
+	_process_gamepad_look(delta)
 	var target_eye_y := CROUCH_EYE_Y if (is_crouched or is_downed) else STAND_EYE_Y
 	_smooth_eye_y = lerpf(_smooth_eye_y, target_eye_y, minf(delta * 18.0, 1.0))
 	_cam_roll = lerpf(_cam_roll, 0.0, minf(delta * 10.5, 1.0))
@@ -675,6 +683,35 @@ func _process(delta: float) -> void:
 		viewmodel_camera.global_transform = camera.global_transform
 		viewmodel_camera.fov = GameState.viewmodel_fov
 	_animate_viewmodel(delta)
+
+
+func _process_gamepad_look(delta: float) -> void:
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		return
+	if role == GameState.Role.ENTITY and is_frozen and is_alive:
+		return
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return
+	var dev_id: int = pads[0]
+	var rx := Input.get_joy_axis(dev_id, JOY_AXIS_RIGHT_X)
+	var ry := Input.get_joy_axis(dev_id, JOY_AXIS_RIGHT_Y)
+	var raw_vec := Vector2(rx, ry)
+	var mag := raw_vec.length()
+	var dz := GameState.gamepad_deadzone
+	if mag <= dz:
+		return
+	# Radial deadzone + smooth non-linear FPS response curve (precise micro-aim + fast turn!)
+	var norm_mag := clampf((mag - dz) / maxf(1.0 - dz, 0.01), 0.0, 1.0)
+	var curved := pow(norm_mag, 1.85)
+	var look := (raw_vec / mag) * curved
+	var y_sign := -1.0 if GameState.gamepad_invert_y else 1.0
+	var dyaw := -look.x * GameState.gamepad_sensitivity * delta
+	var dpitch := -look.y * y_sign * GameState.gamepad_sensitivity * 0.78 * delta
+	_view_yaw += dyaw
+	_view_pitch = clampf(_view_pitch + dpitch, deg_to_rad(-88.0), deg_to_rad(88.0))
+	if role == GameState.Role.SHOOTER and pistol_viewmodel != null:
+		pistol_viewmodel.add_mouse_sway(Vector2(look.x * 16.0, look.y * 12.0))
 
 
 func _get_alive_spectate_ids() -> Array[int]:
@@ -1068,6 +1105,7 @@ func _try_walljump(input_vec: Vector2, wish_dir: Vector3, max_run_speed: float, 
 	_wall_coyote_timer = 0.0
 	_last_wall_normal = wall_normal
 	_has_walljumped_in_air = true
+	GameState.rumble_gamepad(0.24, 0.16, 0.06)
 	return true
 
 
@@ -1171,6 +1209,7 @@ func _trigger_character_ability() -> void:
 	var ab_id: String = str(info["id"])
 	_ability_max_cooldown = float(info["cd"])
 	_ability_cooldown = _ability_max_cooldown
+	GameState.rumble_gamepad(0.38, 0.30, 0.10)
 
 	var input_vec := Input.get_vector(&"move_left", &"move_right", &"move_forward", &"move_back")
 	var move_dir := (global_transform.basis * Vector3(input_vec.x, 0.0, input_vec.y))
@@ -1395,6 +1434,7 @@ func apply_spring_launch(launch_vel: Vector3, keep_horizontal_momentum: bool = t
 	_air_hspeed_memory = maxf(_air_hspeed_memory, Vector2(velocity.x, velocity.z).length())
 	_burst_sync_ticks = 5
 	play_local_sfx("spring_bounce", -2.5)
+	GameState.rumble_gamepad(0.45, 0.40, 0.12)
 
 
 func apply_ability_status(status_type: String, duration: float, knockback: Vector3 = Vector3.ZERO) -> void:
@@ -1468,6 +1508,7 @@ func _fire_pistol() -> void:
 	var vfx_node: Node = match_controller.get_node_or_null("Vfx") if match_controller != null else get_parent()
 	pistol_viewmodel.trigger_fire_effect(vfx_node, ammo <= 0)
 	play_local_sfx("pistol", -2.5)
+	GameState.rumble_gamepad(0.32, 0.18, 0.065)
 
 	if match_controller != null:
 		match_controller.request_shooter_fire.rpc_id(1, camera.global_position, shot_dir, pistol_viewmodel.get_muzzle_world_position())
@@ -1478,6 +1519,7 @@ func _perform_entity_melee() -> void:
 	_claws_kick = 1.0
 	_claw_slash_side = -_claw_slash_side
 	play_local_sfx("melee", -3.0)
+	GameState.rumble_gamepad(0.55, 0.45, 0.11)
 	if match_controller != null:
 		match_controller.request_entity_melee.rpc_id(1, camera.global_position, -camera.global_transform.basis.z)
 

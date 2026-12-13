@@ -81,6 +81,13 @@ var _sens_slider: HSlider
 var _sens_val_lbl: Label
 var _vfov_slider: HSlider
 var _vfov_val_lbl: Label
+var _pad_status_lbl: Label
+var _pad_sens_slider: HSlider
+var _pad_sens_lbl: Label
+var _pad_dz_slider: HSlider
+var _pad_dz_lbl: Label
+var _pad_inv_chk: CheckButton
+var _pad_vib_chk: CheckButton
 var _video_sync_cb: Callable
 var _audio_sync_cb: Callable
 var _controls_sync_cb: Callable
@@ -113,6 +120,7 @@ func _ready() -> void:
 	GameState.video_settings_changed.connect(_on_video_settings_changed)
 	GameState.audio_settings_changed.connect(_on_audio_settings_changed)
 	GameState.controls_changed.connect(_on_controls_changed)
+	Input.joy_connection_changed.connect(_on_joy_connection_changed)
 
 	_setup_lobby_music()
 	_set_net_tab(1 if NetworkManager.is_steam_ready() else 0)
@@ -139,6 +147,8 @@ func _exit_tree() -> void:
 		GameState.audio_settings_changed.disconnect(_on_audio_settings_changed)
 	if GameState.controls_changed.is_connected(_on_controls_changed):
 		GameState.controls_changed.disconnect(_on_controls_changed)
+	if Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.disconnect(_on_joy_connection_changed)
 
 
 func _setup_lobby_music() -> void:
@@ -196,7 +206,30 @@ func _on_audio_settings_changed() -> void:
 func _on_controls_changed() -> void:
 	if _controls_sync_cb.is_valid():
 		_controls_sync_cb.call()
+	_refresh_gamepad_settings_ui()
 	_update_ability_previews()
+
+
+func _on_joy_connection_changed(_device: int, _connected: bool) -> void:
+	_refresh_gamepad_settings_ui()
+
+
+func _refresh_gamepad_settings_ui() -> void:
+	if _pad_status_lbl == null:
+		return
+	var pad_name := GameState.get_connected_gamepad_name()
+	if pad_name.is_empty():
+		_pad_status_lbl.text = "● Sin mando detectado · Conecta cualquier mando Xbox / PlayStation / USB o Bluetooth para usarlo al instante."
+		_pad_status_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	else:
+		_pad_status_lbl.text = "● 🎮 Mando conectado: %s" % pad_name
+		_pad_status_lbl.add_theme_color_override("font_color", Color(0.45, 0.96, 0.62))
+	_pad_sens_slider.value = GameState.gamepad_sensitivity
+	_pad_sens_lbl.text = "%.1f" % GameState.gamepad_sensitivity
+	_pad_dz_slider.value = GameState.gamepad_deadzone
+	_pad_dz_lbl.text = "%d%%" % int(round(GameState.gamepad_deadzone * 100.0))
+	_pad_vib_chk.button_pressed = GameState.gamepad_vibration
+	_pad_inv_chk.button_pressed = GameState.gamepad_invert_y
 
 
 func _build_ui() -> void:
@@ -1051,10 +1084,15 @@ func _build_settings_modal() -> void:
 	tab_gfx_btn.custom_minimum_size = Vector2(0, 34)
 	tabs.add_child(tab_gfx_btn)
 	var tab_ctrl_btn := Button.new()
-	tab_ctrl_btn.text = "CONTROLES Y TECLAS"
+	tab_ctrl_btn.text = "TECLADO Y RATÓN"
 	tab_ctrl_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_ctrl_btn.custom_minimum_size = Vector2(0, 34)
 	tabs.add_child(tab_ctrl_btn)
+	var tab_pad_btn := Button.new()
+	tab_pad_btn.text = "🎮 MANDO"
+	tab_pad_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_pad_btn.custom_minimum_size = Vector2(0, 34)
+	tabs.add_child(tab_pad_btn)
 
 	mv.add_child(UiTheme.make_divider())
 
@@ -1130,13 +1168,148 @@ func _build_settings_modal() -> void:
 	var ctrl_res := UiTheme.build_controls_remapper_section(ctrl_box)
 	_controls_sync_cb = ctrl_res["sync"]
 
+	# TAB 3: GAMEPAD / MANDO
+	var pad_box := VBoxContainer.new()
+	pad_box.add_theme_constant_override("separation", 10)
+	pad_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pad_box.visible = false
+	mv.add_child(pad_box)
+
+	var pad_pill := PanelContainer.new()
+	pad_pill.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.05, 0.068, 0.105, 0.92), Color(0.22, 0.34, 0.48, 0.78), 8, 12, 8, 1))
+	pad_box.add_child(pad_pill)
+	_pad_status_lbl = Label.new()
+	_pad_status_lbl.add_theme_font_size_override("font_size", 12)
+	pad_pill.add_child(_pad_status_lbl)
+
+	pad_box.add_child(UiTheme.make_section_header("AJUSTES DEL MANDO", UiTheme.COL_CYAN))
+
+	var ps_row := HBoxContainer.new()
+	pad_box.add_child(ps_row)
+	var ps_lbl := Label.new()
+	ps_lbl.text = "Sensibilidad del stick derecho:"
+	ps_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ps_lbl.add_theme_font_size_override("font_size", 12)
+	ps_row.add_child(ps_lbl)
+	_pad_sens_lbl = Label.new()
+	_pad_sens_lbl.text = "%.1f" % GameState.gamepad_sensitivity
+	_pad_sens_lbl.add_theme_font_size_override("font_size", 12)
+	_pad_sens_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	ps_row.add_child(_pad_sens_lbl)
+
+	_pad_sens_slider = HSlider.new()
+	_pad_sens_slider.min_value = 0.8
+	_pad_sens_slider.max_value = 6.5
+	_pad_sens_slider.step = 0.1
+	_pad_sens_slider.value = GameState.gamepad_sensitivity
+	_pad_sens_slider.value_changed.connect(func(v: float) -> void:
+		GameState.gamepad_sensitivity = v
+		_pad_sens_lbl.text = "%.1f" % v
+		GameState.save_user_settings()
+	)
+	pad_box.add_child(_pad_sens_slider)
+
+	var dz_row := HBoxContainer.new()
+	pad_box.add_child(dz_row)
+	var dz_lbl := Label.new()
+	dz_lbl.text = "Zona muerta (Deadzone):"
+	dz_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dz_lbl.add_theme_font_size_override("font_size", 12)
+	dz_row.add_child(dz_lbl)
+	_pad_dz_lbl = Label.new()
+	_pad_dz_lbl.text = "%d%%" % int(round(GameState.gamepad_deadzone * 100.0))
+	_pad_dz_lbl.add_theme_font_size_override("font_size", 12)
+	_pad_dz_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	dz_row.add_child(_pad_dz_lbl)
+
+	_pad_dz_slider = HSlider.new()
+	_pad_dz_slider.min_value = 0.05
+	_pad_dz_slider.max_value = 0.35
+	_pad_dz_slider.step = 0.01
+	_pad_dz_slider.value = GameState.gamepad_deadzone
+	_pad_dz_slider.value_changed.connect(func(v: float) -> void:
+		GameState.gamepad_deadzone = v
+		_pad_dz_lbl.text = "%d%%" % int(round(v * 100.0))
+		GameState.save_user_settings()
+	)
+	pad_box.add_child(_pad_dz_slider)
+
+	var pad_toggles := HBoxContainer.new()
+	pad_toggles.add_theme_constant_override("separation", 16)
+	pad_box.add_child(pad_toggles)
+	_pad_vib_chk = CheckButton.new()
+	_pad_vib_chk.text = "Vibración (Rumble)"
+	_pad_vib_chk.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pad_vib_chk.button_pressed = GameState.gamepad_vibration
+	_pad_vib_chk.add_theme_font_size_override("font_size", 12)
+	_pad_vib_chk.toggled.connect(func(on: bool) -> void:
+		GameState.gamepad_vibration = on
+		GameState.save_user_settings()
+		if on:
+			GameState.rumble_gamepad(0.4, 0.3, 0.12)
+	)
+	pad_toggles.add_child(_pad_vib_chk)
+
+	_pad_inv_chk = CheckButton.new()
+	_pad_inv_chk.text = "Invertir eje Y"
+	_pad_inv_chk.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pad_inv_chk.button_pressed = GameState.gamepad_invert_y
+	_pad_inv_chk.add_theme_font_size_override("font_size", 12)
+	_pad_inv_chk.toggled.connect(func(on: bool) -> void:
+		GameState.gamepad_invert_y = on
+		GameState.save_user_settings()
+	)
+	pad_toggles.add_child(_pad_inv_chk)
+
+	pad_box.add_child(UiTheme.make_divider())
+	pad_box.add_child(UiTheme.make_section_header("DISTRIBUCIÓN DE BOTONES (XBOX / PLAYSTATION)", UiTheme.COL_AMBER))
+
+	var pad_grid := GridContainer.new()
+	pad_grid.columns = 2
+	pad_grid.add_theme_constant_override("h_separation", 18)
+	pad_grid.add_theme_constant_override("v_separation", 5)
+	pad_box.add_child(pad_grid)
+	var pad_map: Array[Array] = [
+		["Stick Izquierdo", "Moverse / Strafe"],
+		["Stick Derecho", "Apuntar / Cámara"],
+		["RT / R2", "Disparar / Pillar"],
+		["A / ✕  o  LB / L1", "Saltar / Bhop / Walljump"],
+		["RB / R1  o  Y / △", "Habilidad de personaje"],
+		["X / □", "Recargar USP-S"],
+		["B / ○  o  L3", "Agacharse"],
+		["LT / L2  o  ↑", "Linterna / Visión Nocturna"],
+		["Back / Share", "Marcador"],
+		["Start / Options", "Menú de Pausa"],
+	]
+	for pair in pad_map:
+		var r_box := HBoxContainer.new()
+		r_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pad_grid.add_child(r_box)
+		var k_l := Label.new()
+		k_l.text = str(pair[0])
+		k_l.custom_minimum_size = Vector2(138, 0)
+		k_l.add_theme_font_size_override("font_size", 11)
+		k_l.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+		r_box.add_child(k_l)
+		var v_l := Label.new()
+		v_l.text = str(pair[1])
+		v_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v_l.add_theme_font_size_override("font_size", 11)
+		v_l.add_theme_color_override("font_color", UiTheme.COL_TEXT_MAIN)
+		r_box.add_child(v_l)
+
 	var switch_tab := func(idx: int) -> void:
 		gfx_box.visible = (idx == 0)
 		ctrl_box.visible = (idx == 1)
+		pad_box.visible = (idx == 2)
 		UiTheme.style_button(tab_gfx_btn, "tab_active" if idx == 0 else "subtle", 12)
 		UiTheme.style_button(tab_ctrl_btn, "tab_active" if idx == 1 else "subtle", 12)
+		UiTheme.style_button(tab_pad_btn, "tab_active" if idx == 2 else "subtle", 12)
+		if idx == 2:
+			_refresh_gamepad_settings_ui()
 	tab_gfx_btn.pressed.connect(func() -> void: switch_tab.call(0))
 	tab_ctrl_btn.pressed.connect(func() -> void: switch_tab.call(1))
+	tab_pad_btn.pressed.connect(func() -> void: switch_tab.call(2))
 	switch_tab.call(0)
 
 	var done_btn := Button.new()

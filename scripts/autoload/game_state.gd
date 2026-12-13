@@ -82,6 +82,10 @@ const SPEED_DISPLAY_MULTIPLIER: float = 40.0
 # Local user preferences (persisted in user://settings.cfg)
 var mouse_sensitivity: float = 0.0022
 var viewmodel_fov: float = 62.0
+var gamepad_sensitivity: float = 2.6
+var gamepad_deadzone: float = 0.14
+var gamepad_invert_y: bool = false
+var gamepad_vibration: bool = true
 var weapon_printstream_skin: bool = false
 var saved_shooter_skin: int = 0
 var saved_entity_skin: int = 0
@@ -216,10 +220,14 @@ func load_user_settings() -> void:
 		return
 	mouse_sensitivity = clampf(float(cfg.get_value("controls", "mouse_sensitivity", mouse_sensitivity)), 0.0005, 0.006)
 	viewmodel_fov = clampf(float(cfg.get_value("controls", "viewmodel_fov", viewmodel_fov)), 54.0, 78.0)
+	gamepad_sensitivity = clampf(float(cfg.get_value("controls", "gamepad_sensitivity", gamepad_sensitivity)), 0.8, 6.5)
+	gamepad_deadzone = clampf(float(cfg.get_value("controls", "gamepad_deadzone", gamepad_deadzone)), 0.05, 0.35)
+	gamepad_invert_y = bool(cfg.get_value("controls", "gamepad_invert_y", gamepad_invert_y))
+	gamepad_vibration = bool(cfg.get_value("controls", "gamepad_vibration", gamepad_vibration))
 	weapon_printstream_skin = bool(cfg.get_value("loadout", "weapon_printstream_skin", weapon_printstream_skin))
-	saved_shooter_skin = clampi(int(cfg.get_value("loadout", "shooter_skin", 0)), 0, 7)
-	saved_entity_skin = clampi(int(cfg.get_value("loadout", "entity_skin", 0)), 0, 7)
-	saved_glove_skin = clampi(int(cfg.get_value("loadout", "glove_skin", 0)), 0, 7)
+	saved_shooter_skin = clampi(int(cfg.get_value("loadout", "shooter_skin", 0)), 0, CharacterCatalog.SHOOTER_SKINS.size() - 1)
+	saved_entity_skin = clampi(int(cfg.get_value("loadout", "entity_skin", 0)), 0, CharacterCatalog.ENTITY_SKINS.size() - 1)
+	saved_glove_skin = clampi(int(cfg.get_value("loadout", "glove_skin", 0)), 0, CharacterCatalog.GLOVE_SKINS.size() - 1)
 	fps_limit = clampi(int(cfg.get_value("video", "fps_limit", 0)), 0, 1000)
 	vsync_enabled = bool(cfg.get_value("video", "vsync_enabled", false))
 	show_fps_counter = bool(cfg.get_value("video", "show_fps_counter", true))
@@ -258,6 +266,10 @@ func save_user_settings() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("controls", "mouse_sensitivity", mouse_sensitivity)
 	cfg.set_value("controls", "viewmodel_fov", viewmodel_fov)
+	cfg.set_value("controls", "gamepad_sensitivity", gamepad_sensitivity)
+	cfg.set_value("controls", "gamepad_deadzone", gamepad_deadzone)
+	cfg.set_value("controls", "gamepad_invert_y", gamepad_invert_y)
+	cfg.set_value("controls", "gamepad_vibration", gamepad_vibration)
 	cfg.set_value("loadout", "weapon_printstream_skin", weapon_printstream_skin)
 	cfg.set_value("loadout", "shooter_skin", saved_shooter_skin)
 	cfg.set_value("loadout", "entity_skin", saved_entity_skin)
@@ -402,6 +414,62 @@ func _setup_input_actions() -> void:
 	_ensure_key_action(&"scoreboard", [KEY_TAB])
 	_ensure_key_action(&"pause_menu", [KEY_ESCAPE])
 	_ensure_key_action(&"debug_toggle_role", [KEY_F])
+	_ensure_all_gamepad_bindings()
+
+
+func _ensure_all_gamepad_bindings() -> void:
+	# Left Stick movement (360 analog, clean deadzone)
+	_ensure_joy_axis_action(&"move_forward", JOY_AXIS_LEFT_Y, -1.0, 0.16)
+	_ensure_joy_axis_action(&"move_back", JOY_AXIS_LEFT_Y, 1.0, 0.16)
+	_ensure_joy_axis_action(&"move_left", JOY_AXIS_LEFT_X, -1.0, 0.16)
+	_ensure_joy_axis_action(&"move_right", JOY_AXIS_LEFT_X, 1.0, 0.16)
+	# Pro FPS + Bumper-Jumper buttons (Xbox / PlayStation / Switch / Steam Deck)
+	_ensure_joy_button_action(&"jump", [JOY_BUTTON_A, JOY_BUTTON_LEFT_SHOULDER])
+	_ensure_joy_button_action(&"crouch", [JOY_BUTTON_B, JOY_BUTTON_LEFT_STICK])
+	_ensure_joy_axis_action(&"fire", JOY_AXIS_TRIGGER_RIGHT, 1.0, 0.35)
+	_ensure_joy_button_action(&"reload", [JOY_BUTTON_X])
+	_ensure_joy_button_action(&"use_ability", [JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_Y])
+	_ensure_joy_axis_action(&"toggle_flashlight", JOY_AXIS_TRIGGER_LEFT, 1.0, 0.35)
+	_ensure_joy_button_action(&"toggle_flashlight", [JOY_BUTTON_DPAD_UP])
+	_ensure_joy_button_action(&"scoreboard", [JOY_BUTTON_BACK])
+	_ensure_joy_button_action(&"pause_menu", [JOY_BUTTON_START])
+	_ensure_joy_button_action(&"debug_toggle_role", [JOY_BUTTON_DPAD_DOWN])
+
+
+func _ensure_joy_button_action(action_name: StringName, buttons: Array[JoyButton]) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for btn in buttons:
+		var ev := InputEventJoypadButton.new()
+		ev.button_index = btn
+		if not _action_has_event(action_name, ev):
+			InputMap.action_add_event(action_name, ev)
+
+
+func _ensure_joy_axis_action(action_name: StringName, axis: JoyAxis, axis_val: float, deadzone: float = 0.2) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name, deadzone)
+	var ev := InputEventJoypadMotion.new()
+	ev.axis = axis
+	ev.axis_value = axis_val
+	if not _action_has_event(action_name, ev):
+		InputMap.action_add_event(action_name, ev)
+
+
+func rumble_gamepad(weak: float, strong: float, duration: float) -> void:
+	if not gamepad_vibration:
+		return
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return
+	Input.start_joy_vibration(pads[0], clampf(weak, 0.0, 1.0), clampf(strong, 0.0, 1.0), clampf(duration, 0.02, 0.6))
+
+
+func get_connected_gamepad_name() -> String:
+	var pads := Input.get_connected_joypads()
+	if pads.is_empty():
+		return ""
+	return Input.get_joy_name(pads[0])
 
 
 func _ensure_key_action(action_name: StringName, keys: Array[Key]) -> void:
@@ -447,6 +515,8 @@ func _apply_primary_bind(action_name: StringName, new_event: InputEvent) -> void
 		l_ev.physical_keycode = KEY_L
 		if not _action_has_event(action_name, l_ev):
 			InputMap.action_add_event(action_name, l_ev)
+	# Always preserve full gamepad bindings when rebinding keyboard/mouse keys!
+	_ensure_all_gamepad_bindings()
 
 
 func rebind_action_event(action_name: StringName, raw_event: InputEvent) -> bool:

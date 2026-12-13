@@ -152,8 +152,12 @@ var _pause_audio_sync_cb: Callable
 var _pause_controls_sync_cb: Callable
 var _pause_sens_slider: HSlider
 var _pause_sens_lbl: Label
+var _pause_pad_sens_slider: HSlider
+var _pause_pad_sens_lbl: Label
+var _pause_pad_vib_chk: CheckButton
 var _pause_vfov_slider: HSlider
 var _pause_vfov_lbl: Label
+var _pause_resume_btn: Button
 var _rematch_btn: Button
 var _lobby_btn: Button
 
@@ -622,6 +626,42 @@ func _build_pause_menu() -> void:
 	)
 	right_col.add_child(_pause_sens_slider)
 
+	# Gamepad sensitivity + vibration (quick in-match tuning!)
+	var gp_row := HBoxContainer.new()
+	right_col.add_child(gp_row)
+	var gp_lbl := Label.new()
+	gp_lbl.text = "Sensibilidad mando:"
+	gp_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gp_lbl.add_theme_font_size_override("font_size", 13)
+	gp_row.add_child(gp_lbl)
+	_pause_pad_sens_lbl = Label.new()
+	_pause_pad_sens_lbl.text = "%.1f" % GameState.gamepad_sensitivity
+	_pause_pad_sens_lbl.add_theme_font_size_override("font_size", 13)
+	_pause_pad_sens_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	gp_row.add_child(_pause_pad_sens_lbl)
+
+	_pause_pad_sens_slider = HSlider.new()
+	_pause_pad_sens_slider.min_value = 0.8
+	_pause_pad_sens_slider.max_value = 6.5
+	_pause_pad_sens_slider.step = 0.1
+	_pause_pad_sens_slider.value = GameState.gamepad_sensitivity
+	_pause_pad_sens_slider.value_changed.connect(func(v: float) -> void:
+		GameState.gamepad_sensitivity = v
+		_pause_pad_sens_lbl.text = "%.1f" % v
+		GameState.save_user_settings()
+	)
+	right_col.add_child(_pause_pad_sens_slider)
+
+	_pause_pad_vib_chk = CheckButton.new()
+	_pause_pad_vib_chk.text = "Vibración del mando"
+	_pause_pad_vib_chk.button_pressed = GameState.gamepad_vibration
+	_pause_pad_vib_chk.add_theme_font_size_override("font_size", 12)
+	_pause_pad_vib_chk.toggled.connect(func(on: bool) -> void:
+		GameState.gamepad_vibration = on
+		GameState.save_user_settings()
+	)
+	right_col.add_child(_pause_pad_vib_chk)
+
 	# Viewmodel FOV
 	var f_row := HBoxContainer.new()
 	right_col.add_child(f_row)
@@ -658,12 +698,12 @@ func _build_pause_menu() -> void:
 
 	right_col.add_child(UiTheme.make_section_header("ACCIONES DE PARTIDA", UiTheme.COL_CRIMSON))
 
-	var resume_btn := Button.new()
-	resume_btn.text = "▶  CONTINUAR PARTIDA"
-	resume_btn.custom_minimum_size = Vector2(0, 46)
-	UiTheme.style_button(resume_btn, "play_gold", 15)
-	resume_btn.pressed.connect(func() -> void: resume_requested.emit())
-	right_col.add_child(resume_btn)
+	_pause_resume_btn = Button.new()
+	_pause_resume_btn.text = "▶  CONTINUAR PARTIDA"
+	_pause_resume_btn.custom_minimum_size = Vector2(0, 46)
+	UiTheme.style_button(_pause_resume_btn, "play_gold", 15)
+	_pause_resume_btn.pressed.connect(func() -> void: resume_requested.emit())
+	right_col.add_child(_pause_resume_btn)
 
 	_rematch_btn = Button.new()
 	_rematch_btn.text = "REVANCHA"
@@ -1003,24 +1043,28 @@ func show_hit_feedback(hit_type: String, damage: int = 0, hit_world_pos: Vector3
 			_hit_text_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.18))
 			_hit_text_lbl.visible = true
 			_spawn_damage_popup(str(damage), Color(1.0, 0.86, 0.12), 40, hit_world_pos, true)
+			GameState.rumble_gamepad(0.75, 0.65, 0.15)
 		"immortal":
 			_crosshair.hit_color = Color(0.88, 0.35, 1.0)
 			_hit_text_lbl.text = "INMORTAL"
 			_hit_text_lbl.add_theme_color_override("font_color", Color(0.92, 0.48, 1.0))
 			_hit_text_lbl.visible = true
 			_spawn_damage_popup("0", Color(0.88, 0.42, 1.0), 26, hit_world_pos, false)
+			GameState.rumble_gamepad(0.25, 0.15, 0.06)
 		"melee":
 			_crosshair.hit_color = Color(1.0, 0.15, 0.25)
 			_hit_text_lbl.text = "ELIMINADO"
 			_hit_text_lbl.add_theme_color_override("font_color", Color(1.0, 0.25, 0.3))
 			_hit_text_lbl.visible = true
 			_spawn_damage_popup("☠ %d" % damage, Color(1.0, 0.2, 0.25), 38, hit_world_pos, true)
+			GameState.rumble_gamepad(0.85, 0.75, 0.18)
 		_:
 			_crosshair.hit_color = Color(0.96, 0.98, 1.0)
 			_hit_text_lbl.text = "-%d" % damage
 			_hit_text_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
 			_hit_text_lbl.visible = true
 			_spawn_damage_popup(str(damage), Color(0.96, 0.98, 1.0), 28, hit_world_pos, false)
+			GameState.rumble_gamepad(0.42, 0.25, 0.08)
 
 
 func _spawn_damage_popup(text_val: String, color: Color, font_sz: int, world_pos: Vector3, is_crit: bool) -> void:
@@ -1051,6 +1095,14 @@ func set_pause_visible(show_pause: bool) -> void:
 	if show_pause:
 		_on_video_settings_changed()
 		_on_audio_settings_changed()
+		if _pause_sens_slider != null:
+			_pause_sens_slider.value = GameState.mouse_sensitivity
+			_pause_sens_lbl.text = "%.4f" % GameState.mouse_sensitivity
+		if _pause_pad_sens_slider != null:
+			_pause_pad_sens_slider.value = GameState.gamepad_sensitivity
+			_pause_pad_sens_lbl.text = "%.1f" % GameState.gamepad_sensitivity
+		if _pause_pad_vib_chk != null:
+			_pause_pad_vib_chk.button_pressed = GameState.gamepad_vibration
 		var is_host := NetworkManager.is_host()
 		_rematch_btn.visible = is_host
 		_lobby_btn.visible = is_host
@@ -1059,6 +1111,8 @@ func set_pause_visible(show_pause: bool) -> void:
 			var m_name := str(ArenaBuilder.MAPS[m_idx]["name"]).to_upper()
 			var mode_s := GameState.get_mode_name().to_upper()
 			_pause_context_lbl.text = "%s  ·  %s" % [m_name, mode_s]
+		if _pause_resume_btn != null:
+			_pause_resume_btn.grab_focus()
 
 
 func is_pause_visible() -> bool:
