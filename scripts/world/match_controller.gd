@@ -470,11 +470,21 @@ func _rpc_begin_round(
 	mode_id: int = 0,
 	bot_roster: Dictionary = {}
 ) -> void:
-	# Ensure remote clients have AI bot entries in NetworkManager.players before spawning
+	# Ensure remote clients have exact AI bot roster in NetworkManager.players (remove stale bots on rematch!)
+	for old_pid_var in NetworkManager.players.keys():
+		var old_pid: int = int(old_pid_var)
+		if _is_bot_id(old_pid) and not bot_roster.has(old_pid) and not bot_roster.has(str(old_pid)):
+			NetworkManager.players.erase(old_pid)
+			if spawned_players.has(old_pid):
+				var old_n: Node = spawned_players[old_pid]
+				if is_instance_valid(old_n):
+					if old_n.get_parent() != null:
+						old_n.get_parent().remove_child(old_n)
+					old_n.queue_free()
+				spawned_players.erase(old_pid)
 	for b_pid_var in bot_roster.keys():
 		var b_pid: int = int(b_pid_var)
-		if not NetworkManager.players.has(b_pid):
-			NetworkManager.players[b_pid] = (bot_roster[b_pid_var] as Dictionary).duplicate(true)
+		NetworkManager.players[b_pid] = (bot_roster[b_pid_var] as Dictionary).duplicate(true)
 
 	GameState.selected_map_id = map_id
 	GameState.game_mode = mode_id
@@ -921,11 +931,15 @@ func _respawn_practice_dummy_later(dummy_id: int) -> void:
 func request_use_ability(ability_id: String, origin: Vector3, look_dir: Vector3, teleport_epoch: int = 0) -> void:
 	if not NetworkManager.is_host():
 		return
-	if GameState.current_phase != GameState.MatchPhase.LIVE:
-		return
 	var sender_id := multiplayer.get_remote_sender_id()
 	if sender_id == 0:
 		sender_id = 1
+	_host_apply_ability(sender_id, ability_id, origin, look_dir, teleport_epoch)
+
+
+func _host_apply_ability(sender_id: int, ability_id: String, origin: Vector3, look_dir: Vector3, teleport_epoch: int = 0) -> void:
+	if GameState.current_phase != GameState.MatchPhase.LIVE:
+		return
 	if not spawned_players.has(sender_id):
 		return
 	var caster := spawned_players[sender_id] as PlayerController
@@ -1955,15 +1969,22 @@ func _host_tick_special_modes(delta: float) -> void:
 func _rpc_hot_potato_swap(old_entity_id: int, new_entity_id: int, new_timer: float) -> void:
 	_entity_peer_id = new_entity_id
 	_entity_peer_ids = [new_entity_id]
+	_entity_frozen_map.clear()
+	_entity_gaze_slow_map.clear()
 	_entity_currently_frozen = false
 	_entity_currently_gaze_slowed = false
 	GameState.phase_timer = new_timer
 	if spawned_players.has(old_entity_id):
-		(spawned_players[old_entity_id] as PlayerController).swap_role_live(GameState.Role.SHOOTER, 0.0)
+		var old_e := spawned_players[old_entity_id] as PlayerController
+		old_e.set_frozen_state(false)
+		old_e.set_gaze_slowed_state(false)
+		old_e.swap_role_live(GameState.Role.SHOOTER, 0.0)
 		if NetworkManager.players.has(old_entity_id):
 			NetworkManager.players[old_entity_id]["role"] = GameState.Role.SHOOTER
 	if spawned_players.has(new_entity_id):
 		var new_e := spawned_players[new_entity_id] as PlayerController
+		new_e.set_frozen_state(false)
+		new_e.set_gaze_slowed_state(false)
 		new_e.swap_role_live(GameState.Role.ENTITY, 1.8)
 		BulletImpactVfx.spawn_sparks(vfx_container, new_e.global_position + Vector3(0.0, 1.1, 0.0), Vector3.UP, Color(1.0, 0.45, 0.12), 18)
 		if NetworkManager.players.has(new_entity_id):
@@ -2028,6 +2049,50 @@ func _rpc_set_hill_pos(new_pos: Vector3) -> void:
 func _rpc_sync_mode_objective(text: String, progress: float) -> void:
 	GameState.mode_objective_text = text
 	GameState.mode_objective_progress = progress
+
+
+func get_climb_links() -> Array:
+	return _map_data.get("climb_links", [])
+
+
+func get_ai_objective_pos(for_role: int, from_pos: Vector3) -> Vector3:
+	if for_role != GameState.Role.SHOOTER:
+		return Vector3.INF
+	if GameState.game_mode == GameState.GameMode.COOP_BEACONS:
+		# Prioritize reviving a downed teammate first!
+		var best_rev := Vector3.INF
+		var best_rev_d := INF
+		for pid_v in spawned_players.keys():
+			var p := spawned_players[int(pid_v)] as PlayerController
+			if p != null and p.is_alive and p.is_downed and p.role == GameState.Role.SHOOTER:
+				var d := from_pos.distance_to(p.global_position)
+				if d < best_rev_d:
+					best_rev_d = d
+					best_rev = p.global_position
+		if best_rev != Vector3.INF:
+			return best_rev
+		# Otherwise head to nearest uncompleted beacon!
+		var best_b := Vector3.INF
+		var best_bd := INF
+		for b in _coop_beacons:
+			if not bool(b.get("done", false)):
+				var bp: Vector3 = b["pos"]
+				var d := from_pos.distance_to(bp)
+				if d < best_bd:
+					best_bd = d
+					best_b = bp
+		return best_b
+	elif GameState.game_mode == GameState.GameMode.CURSED_HILL and not _hill_points.is_empty():
+		return _hill_pos
+	return Vector3.INF
+
+
+func host_execute_bot_ability(bot_id: int, ability_id: String, origin: Vector3, look_dir: Vector3) -> void:
+	if not NetworkManager.is_host() or GameState.current_phase != GameState.MatchPhase.LIVE:
+		return
+	if not spawned_players.has(bot_id):
+		return
+	_host_apply_ability(bot_id, ability_id, origin, look_dir, 0)
 
 
 func _collect_scores_dict() -> Dictionary:

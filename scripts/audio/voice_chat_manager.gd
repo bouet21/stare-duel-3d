@@ -47,18 +47,25 @@ func _init_mic_capture() -> void:
 		AudioServer.add_bus(_mic_bus_idx)
 		AudioServer.set_bus_name(_mic_bus_idx, &"MicRecord")
 		AudioServer.set_bus_send(_mic_bus_idx, &"Master")
-		AudioServer.set_bus_mute(_mic_bus_idx, true)
+	# Keep bus unmuted so AudioEffectCapture receives live samples, then attenuate to -80 dB AFTER capture (zero echo!)
+	AudioServer.set_bus_mute(_mic_bus_idx, false)
 
 	_capture = null
+	var has_silence_amp := false
 	for ei in range(AudioServer.get_bus_effect_count(_mic_bus_idx)):
 		var eff := AudioServer.get_bus_effect(_mic_bus_idx, ei)
 		if eff is AudioEffectCapture:
 			_capture = eff as AudioEffectCapture
-			break
+		elif eff is AudioEffectAmplify:
+			has_silence_amp = true
 	if _capture == null:
 		_capture = AudioEffectCapture.new()
 		_capture.buffer_length = 0.25
-		AudioServer.add_bus_effect(_mic_bus_idx, _capture)
+		AudioServer.add_bus_effect(_mic_bus_idx, _capture, 0)
+	if not has_silence_amp:
+		var amp := AudioEffectAmplify.new()
+		amp.volume_db = -80.0
+		AudioServer.add_bus_effect(_mic_bus_idx, amp)
 
 	_mic_player = AudioStreamPlayer.new()
 	_mic_player.name = "MicCapturePlayer"
@@ -113,7 +120,8 @@ func _process(delta: float) -> void:
 			_capture.clear_buffer()
 		return
 
-	var ptt_down := (GameState.voice_mode == 0) and Input.is_action_pressed(&"voice_ptt")
+	var typing_text := get_viewport() != null and (get_viewport().gui_get_focus_owner() is LineEdit)
+	var ptt_down := (not typing_text) and (GameState.voice_mode == 0) and Input.is_action_pressed(&"voice_ptt")
 	var open_mic := (GameState.voice_mode == 1)
 	if not ptt_down and not open_mic:
 		is_local_transmitting = false

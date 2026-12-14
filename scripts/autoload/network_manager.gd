@@ -591,6 +591,14 @@ func report_local_max_bhop(speed_u: int) -> void:
 		_rpc_report_max_bhop.rpc_id(1, speed_u)
 
 
+func report_peer_max_bhop(pid: int, speed_u: int) -> void:
+	if not is_host():
+		return
+	var st := ensure_stat_entry(pid)
+	if speed_u > int(st.get("max_bhop", 0)):
+		st["max_bhop"] = clampi(speed_u, 0, 2000)
+
+
 @rpc("any_peer", "unreliable")
 func _rpc_report_max_bhop(speed_u: int) -> void:
 	if not is_host():

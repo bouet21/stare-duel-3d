@@ -87,6 +87,17 @@ var _ai_wander_dir: Vector3 = Vector3.FORWARD
 var _ai_strafe_sign: float = 1.0
 var _ai_fire_cd: float = 0.0
 var _ai_jump_cd: float = 0.0
+var _ai_climb_link: Dictionary = {}
+var _ai_climb_phase: int = 0
+var _ai_climb_timer: float = 0.0
+var _ai_stuck_timer: float = 0.0
+var _ai_stuck_origin: Vector3 = Vector3.ZERO
+var _ai_unstuck_dir: Vector3 = Vector3.ZERO
+var _ai_unstuck_timer: float = 0.0
+var _ai_bhop_phase: float = 0.0
+var _ai_ability_cd: float = 2.5
+var _ai_ammo: int = PISTOL_MAG_SIZE
+var _ai_reload_timer: float = 0.0
 var _footstep_player_3d: AudioStreamPlayer3D = null
 var _swap_lock_timer: float = 0.0
 var _frozen_saved_velocity: Vector3 = Vector3.ZERO
@@ -312,6 +323,16 @@ func configure_for_round(
 	holding_knife = GameState.is_no_shoot_mode()
 	_footstep_accum = 0.0
 	_ping_cooldown = 0.0
+	_ai_climb_link.clear()
+	_ai_climb_phase = 0
+	_ai_climb_timer = 0.0
+	_ai_stuck_timer = 0.0
+	_ai_stuck_origin = spawn_transform.origin
+	_ai_unstuck_timer = 0.0
+	_ai_bhop_phase = randf() * TAU
+	_ai_ability_cd = randf_range(1.5, 3.2)
+	_ai_ammo = get_pistol_mag_size()
+	_ai_reload_timer = 0.0
 	_swap_lock_timer = 0.0
 	_death_cam_timer = 0.0
 	_death_cam_killer_id = 0
@@ -1035,12 +1056,30 @@ func _tick_ai_bot(delta: float) -> void:
 		_freeze_immune_timer = maxf(0.0, _freeze_immune_timer - delta)
 	if _slow_timer > 0.0:
 		_slow_timer = maxf(0.0, _slow_timer - delta)
+	if _speed_boost_timer > 0.0:
+		_speed_boost_timer = maxf(0.0, _speed_boost_timer - delta)
+		if _speed_boost_timer <= 0.0:
+			_speed_boost_mult = 1.0
+	if _low_grav_timer > 0.0:
+		_low_grav_timer = maxf(0.0, _low_grav_timer - delta)
+	if _unfreeze_friction_grace > 0.0:
+		_unfreeze_friction_grace = maxf(0.0, _unfreeze_friction_grace - delta)
 	if _swap_lock_timer > 0.0:
 		_swap_lock_timer = maxf(0.0, _swap_lock_timer - delta)
+	if _spring_cooldown > 0.0:
+		_spring_cooldown = maxf(0.0, _spring_cooldown - delta)
+	if _walljump_cooldown > 0.0:
+		_walljump_cooldown = maxf(0.0, _walljump_cooldown - delta)
 	if _ai_fire_cd > 0.0:
 		_ai_fire_cd = maxf(0.0, _ai_fire_cd - delta)
 	if _ai_jump_cd > 0.0:
 		_ai_jump_cd = maxf(0.0, _ai_jump_cd - delta)
+	if _ai_ability_cd > 0.0:
+		_ai_ability_cd = maxf(0.0, _ai_ability_cd - delta)
+	if _ai_reload_timer > 0.0:
+		_ai_reload_timer = maxf(0.0, _ai_reload_timer - delta)
+		if _ai_reload_timer <= 0.0:
+			_ai_ammo = get_pistol_mag_size()
 
 	if not is_alive or is_round_locked or is_downed or _swap_lock_timer > 0.0 or (role == GameState.Role.ENTITY and is_frozen):
 		velocity = Vector3.ZERO
@@ -1077,86 +1116,279 @@ func _tick_ai_bot(delta: float) -> void:
 
 	_ai_think_timer -= delta
 	if _ai_think_timer <= 0.0:
-		_ai_think_timer = randf_range(0.55, 1.25)
-		_ai_strafe_sign = -_ai_strafe_sign if randf() < 0.45 else _ai_strafe_sign
+		_ai_think_timer = randf_range(0.55, 1.15)
+		_ai_strafe_sign = -_ai_strafe_sign if randf() < 0.42 else _ai_strafe_sign
 		var rand_ang := randf() * TAU
 		_ai_wander_dir = Vector3(cos(rand_ang), 0.0, sin(rand_ang))
 
+	var space := get_world_3d().direct_space_state
+	var eye_now := global_position + Vector3(0.0, STAND_EYE_Y, 0.0)
+	var goal_pos: Vector3 = Vector3.INF
 	var desired_move := _ai_wander_dir
-	var look_target := global_position + desired_move * 6.0 + Vector3(0.0, 1.3, 0.0)
+	var look_target := global_position + desired_move * 6.0 + Vector3(0.0, 1.35, 0.0)
+	var want_bhop := true
+	var fleeing_entity := false
 
 	if role == GameState.Role.ENTITY:
 		if nearest_enemy != null:
 			var tpos := nearest_enemy.get_authoritative_position()
+			goal_pos = tpos
 			var to_t := tpos - global_position
 			to_t.y = 0.0
 			if to_t.length_squared() > 0.01:
 				desired_move = to_t.normalized()
 			look_target = tpos + Vector3(0.0, 1.15, 0.0)
-			if nearest_enemy_d <= 2.35 and _ai_fire_cd <= 0.0 and match_controller != null:
-				_ai_fire_cd = ENTITY_MELEE_COOLDOWN + 0.15
-				var eye := global_position + Vector3(0.0, STAND_EYE_Y, 0.0)
-				match_controller.host_execute_bot_melee(peer_id, eye, (look_target - eye).normalized())
+			if nearest_enemy_d <= 2.38 and _ai_fire_cd <= 0.0 and match_controller != null:
+				_ai_fire_cd = ENTITY_MELEE_COOLDOWN + 0.12
+				match_controller.host_execute_bot_melee(peer_id, eye_now, (look_target - eye_now).normalized())
+			elif _ai_ability_cd <= 0.0 and nearest_enemy_d >= 4.2 and nearest_enemy_d <= 15.0:
+				_ai_try_use_ability(desired_move, (look_target - eye_now).normalized(), nearest_enemy_d)
 	else:
-		# Runner / Shooter AI: flee from Entity, glance at Entity to freeze/slow it, shoot rival Shooters!
-		if nearest_entity != null and nearest_entity_d < 22.0:
+		# Check mode objectives (Coop Beacons / Revive / Cursed Hill)
+		var obj_pos := Vector3.INF
+		if match_controller != null and match_controller.has_method("get_ai_objective_pos"):
+			obj_pos = match_controller.call("get_ai_objective_pos", role, global_position)
+
+		var entity_visible := false
+		if nearest_entity != null and nearest_entity_d < 28.0 and space != null:
+			var e_eye := nearest_entity.get_authoritative_position() + Vector3(0.0, 1.2, 0.0)
+			entity_visible = space.intersect_ray(PhysicsRayQueryParameters3D.create(eye_now, e_eye, 1)).is_empty()
+
+		# High priority: flee & look at a nearby Entity to freeze/slow it!
+		if nearest_entity != null and (nearest_entity_d < 19.0 or (entity_visible and nearest_entity_d < 26.0)):
+			fleeing_entity = true
 			var epos := nearest_entity.get_authoritative_position()
 			var away := global_position - epos
 			away.y = 0.0
 			if away.length_squared() > 0.01:
-				var side := Vector3(-away.z, 0.0, away.x).normalized() * _ai_strafe_sign * 0.45
+				var side := Vector3(-away.z, 0.0, away.x).normalized() * _ai_strafe_sign * 0.42
 				desired_move = (away.normalized() + side).normalized()
+			# Glance straight at the Entity to freeze/slow it! (And ensure flashlight ON in Blackout!)
 			look_target = epos + Vector3(0.0, 1.25, 0.0)
+			if GameState.is_blackout_mode() and not flashlight_on:
+				flashlight_on = true
+			# Try escaping up nearby stairs/springs if Entity is close!
+			if nearest_entity_d < 14.0 and _ai_climb_phase == 0:
+				goal_pos = global_position + desired_move * 10.0 + Vector3(0.0, 3.2, 0.0)
+			if _ai_ability_cd <= 0.0 and nearest_entity_d < 10.5:
+				_ai_try_use_ability(desired_move, (look_target - eye_now).normalized(), nearest_entity_d)
+		elif obj_pos != Vector3.INF:
+			goal_pos = obj_pos
+			var to_obj := obj_pos - global_position
+			to_obj.y = 0.0
+			if to_obj.length() > 1.35:
+				desired_move = to_obj.normalized()
+			else:
+				desired_move = Vector3.ZERO
+				want_bhop = false
+			if nearest_enemy != null and nearest_enemy_d < 28.0:
+				look_target = nearest_enemy.get_authoritative_position() + Vector3(0.0, 1.25, 0.0)
+			else:
+				look_target = obj_pos + Vector3(0.0, 1.2, 0.0)
 		elif nearest_enemy != null:
 			var rpos := nearest_enemy.get_authoritative_position()
+			goal_pos = rpos
 			var to_r := rpos - global_position
 			to_r.y = 0.0
 			if to_r.length_squared() > 0.01:
 				var side := Vector3(-to_r.z, 0.0, to_r.x).normalized() * _ai_strafe_sign
-				desired_move = (to_r.normalized() * (0.6 if nearest_enemy_d > 14.0 else -0.3) + side * 0.85).normalized()
+				desired_move = (to_r.normalized() * (0.65 if nearest_enemy_d > 13.0 else -0.25) + side * 0.85).normalized()
 			look_target = rpos + Vector3(0.0, 1.25, 0.0)
-			if _ai_fire_cd <= 0.0 and nearest_enemy_d < 36.0 and match_controller != null:
-				var eye := global_position + Vector3(0.0, STAND_EYE_Y, 0.0)
-				var sdir := (look_target - eye).normalized()
-				var sp_st := get_world_3d().direct_space_state
-				if sp_st != null and sp_st.intersect_ray(PhysicsRayQueryParameters3D.create(eye, look_target, 1)).is_empty():
-					var wdef := GameState.get_weapon_def()
-					_ai_fire_cd = float(wdef.get("fire_cd", 0.25)) + randf_range(0.28, 0.55)
-					var aim_jitter := Vector3(randf_range(-0.045, 0.045), randf_range(-0.035, 0.035), randf_range(-0.045, 0.045))
-					match_controller.host_execute_bot_fire(peer_id, eye, (sdir + aim_jitter).normalized())
 
-	# Simple obstacle avoidance & auto-jump
-	var space := get_world_3d().direct_space_state
-	if space != null and desired_move.length_squared() > 0.01:
-		var chest := global_position + Vector3(0.0, 0.7, 0.0)
-		if not space.intersect_ray(PhysicsRayQueryParameters3D.create(chest, chest + desired_move * 1.45, 1)).is_empty():
-			if is_on_floor() and _ai_jump_cd <= 0.0:
-				velocity.y = JUMP_VELOCITY
-				_ai_jump_cd = 0.7
-			var right_v := Vector3(-desired_move.z, 0.0, desired_move.x) * _ai_strafe_sign
-			desired_move = (desired_move * 0.25 + right_v).normalized()
+		# Shoot rival Shooters if we have LOS & ammo (even while holding hill!)
+		if not fleeing_entity and nearest_enemy != null and _ai_fire_cd <= 0.0 and _ai_reload_timer <= 0.0 and nearest_enemy_d < 38.0 and match_controller != null:
+			if not GameState.is_no_shoot_mode() and GameState.game_mode != GameState.GameMode.COOP_BEACONS:
+				var r_aim := nearest_enemy.get_authoritative_position() + Vector3(0.0, 1.32, 0.0)
+				if space != null and space.intersect_ray(PhysicsRayQueryParameters3D.create(eye_now, r_aim, 1)).is_empty():
+					if _ai_ammo <= 0:
+						_ai_reload_timer = get_pistol_reload_time()
+					else:
+						_ai_ammo -= 1
+						var wdef := GameState.get_weapon_def()
+						_ai_fire_cd = float(wdef.get("fire_cd", 0.25)) + randf_range(0.22, 0.46)
+						var aim_jitter := Vector3(randf_range(-0.042, 0.042), randf_range(-0.032, 0.032), randf_range(-0.042, 0.042))
+						match_controller.host_execute_bot_fire(peer_id, eye_now, ((r_aim - eye_now).normalized() + aim_jitter).normalized())
+						if _ai_ammo <= 0:
+							_ai_reload_timer = get_pistol_reload_time()
 
+	# ==========================================================================
+	# SMART STAIRCASE / RAMP / SPRING MULTI-FLOOR NAVIGATION
+	# ==========================================================================
+	if _ai_climb_phase > 0:
+		_ai_climb_timer -= delta
+		if _ai_climb_timer <= 0.0 or _ai_climb_link.is_empty():
+			_ai_climb_phase = 0
+			_ai_climb_link.clear()
+		else:
+			var l_start: Vector3 = _ai_climb_link["start"]
+			var l_end: Vector3 = _ai_climb_link["end"]
+			var l_kind: String = str(_ai_climb_link.get("kind", "stair"))
+			if _ai_climb_phase == 1:
+				var to_s := l_start - global_position
+				to_s.y = 0.0
+				if to_s.length() <= 1.55 or (l_kind == "spring" and global_position.distance_to(l_start) <= 1.4):
+					if l_kind == "spring":
+						_ai_climb_phase = 0
+						_ai_climb_link.clear()
+					else:
+						_ai_climb_phase = 2
+						_ai_climb_timer = 4.2
+				else:
+					desired_move = to_s.normalized()
+					if not fleeing_entity:
+						look_target = l_start + Vector3(0.0, 1.3, 0.0)
+			if _ai_climb_phase == 2:
+				var to_e := l_end - global_position
+				var horiz_e := Vector3(to_e.x, 0.0, to_e.z)
+				if global_position.y >= l_end.y - 0.35 or horiz_e.length() <= 1.25:
+					_ai_climb_phase = 0
+					_ai_climb_link.clear()
+				else:
+					desired_move = horiz_e.normalized()
+					want_bhop = false # Keep feet planted cleanly on stairs/ramps so we climb smoothly!
+					if not fleeing_entity:
+						look_target = l_end + Vector3(0.0, 1.15, 0.0)
+	elif goal_pos != Vector3.INF and goal_pos.y > global_position.y + 1.35:
+		var picked := _ai_pick_climb_link(goal_pos)
+		if not picked.is_empty():
+			_ai_climb_link = picked
+			_ai_climb_phase = 1
+			_ai_climb_timer = 5.0
+			var to_s := (picked["start"] as Vector3) - global_position
+			to_s.y = 0.0
+			if to_s.length_squared() > 0.04:
+				desired_move = to_s.normalized()
+
+	# ==========================================================================
+	# STUCK DETECTOR & SLOPE-AWARE 7-RAY OBSTACLE STEERING
+	# ==========================================================================
+	if _ai_unstuck_timer > 0.0:
+		_ai_unstuck_timer -= delta
+		desired_move = _ai_unstuck_dir
+	else:
+		_ai_stuck_timer += delta
+		if _ai_stuck_timer >= 0.55:
+			var moved_h := Vector2(global_position.x - _ai_stuck_origin.x, global_position.z - _ai_stuck_origin.z).length()
+			_ai_stuck_origin = global_position
+			_ai_stuck_timer = 0.0
+			if desired_move.length_squared() > 0.2 and moved_h < 0.45:
+				_ai_climb_phase = 0
+				_ai_climb_link.clear()
+				_ai_strafe_sign = -_ai_strafe_sign
+				_ai_unstuck_dir = _ai_find_most_open_dir(desired_move)
+				_ai_unstuck_timer = 0.65
+				if is_on_floor() and _ai_jump_cd <= 0.0:
+					velocity.y = JUMP_VELOCITY
+					_ai_jump_cd = 0.55
+
+	var on_slope := is_on_floor() and get_floor_normal().y < 0.96
+	var climbing_stairs := (_ai_climb_phase == 2) or on_slope
+	var steer_res := _ai_steer_obstacles(desired_move, climbing_stairs)
+	desired_move = steer_res["dir"]
+	var clear_ahead: bool = bool(steer_res["clear_ahead"])
+	var low_ledge_ahead: bool = bool(steer_res["low_ledge"])
+
+	# ==========================================================================
+	# REAL CS2 BUNNYHOP, AIR-STRAFE & WALLJUMP MOVEMENT FOR AI BOTS!
+	# ==========================================================================
 	var is_tag := GameState.is_chase_speed_mode()
-	var spd := (TAG_RUN_SPEED if is_tag else (MAX_RUN_SPEED_ENTITY * 0.86 if role == GameState.Role.ENTITY else MAX_RUN_SPEED_SHOOTER))
+	var max_run := TAG_RUN_SPEED if is_tag else (MAX_RUN_SPEED_ENTITY * 0.92 if role == GameState.Role.ENTITY else MAX_RUN_SPEED_SHOOTER)
+	var max_bhop := (TAG_BHOP_SPEED if is_tag else (MAX_BHOP_SPEED_ENTITY if role == GameState.Role.ENTITY else MAX_BHOP_SPEED_SHOOTER)) * 0.88
+	var spd_mult := 1.0
 	if GameState.mut_hyper_speed:
-		spd *= 1.35
+		spd_mult *= 1.35
+	if role == GameState.Role.SHOOTER and (is_tag or fleeing_entity):
+		spd_mult *= 1.08 # Knife-out flee speed bonus
+	if _speed_boost_timer > 0.0:
+		spd_mult *= _speed_boost_mult
 	if _slow_timer > 0.0:
-		spd *= 0.60
+		spd_mult *= 0.60
+	max_run *= spd_mult
+	max_bhop *= spd_mult
 	if role == GameState.Role.ENTITY and is_gaze_slowed:
-		spd = maxf(2.0, spd - GameState.ENTITY_GAZE_SLOW_MPS)
+		max_run = maxf(2.0, max_run - GameState.ENTITY_GAZE_SLOW_MPS)
+		max_bhop = maxf(3.0, max_bhop - GameState.ENTITY_GAZE_SLOW_MPS)
 
-	var grav := GRAVITY * (0.55 if GameState.mut_low_gravity else 1.0)
-	if not is_on_floor():
+	var hvel_now := Vector3(velocity.x, 0.0, velocity.z)
+	var hspd_now := hvel_now.length()
+
+	if is_on_floor():
+		_has_walljumped_in_air = false
+		_last_wall_normal = Vector3.ZERO
+		var should_bhop := want_bhop and clear_ahead and not climbing_stairs and desired_move.length_squared() > 0.25 and hspd_now >= max_run * 0.72 and _ai_jump_cd <= 0.0
+		if low_ledge_ahead and _ai_jump_cd <= 0.0:
+			velocity.y = JUMP_VELOCITY * 1.03
+			_ai_jump_cd = 0.42
+			_apply_air_accelerate(desired_move, max_run, delta)
+		elif should_bhop:
+			# Authentic timed CS2 bunnyhop on touchdown!
+			velocity.y = JUMP_VELOCITY
+			_ai_jump_cd = 0.08
+			_ai_bhop_phase += 1.45
+			var strafe_v := Vector3(-desired_move.z, 0.0, desired_move.x) * sin(_ai_bhop_phase)
+			var bhop_dir := (desired_move + strafe_v * 0.36).normalized()
+			var boost_target := minf(hspd_now + 1.35, max_bhop)
+			velocity.x = bhop_dir.x * boost_target
+			velocity.z = bhop_dir.z * boost_target
+		else:
+			_apply_ground_friction(delta)
+			_apply_ground_accelerate(desired_move, max_run, delta)
+			# Extra smooth climb assist on stairs so bots never lose speed going upstairs!
+			if climbing_stairs and desired_move.length_squared() > 0.2:
+				var climb_spd := maxf(hspd_now, max_run * 0.95)
+				velocity.x = lerpf(velocity.x, desired_move.x * climb_spd, minf(delta * 12.0, 1.0))
+				velocity.z = lerpf(velocity.z, desired_move.z * climb_spd, minf(delta * 12.0, 1.0))
+	else:
+		# Mid-air: real CS2 air-strafe curve + opportunistic walljump!
+		_ai_bhop_phase += delta * 5.2
+		var grav := GRAVITY * (0.45 if _low_grav_timer > 0.0 else (0.55 if GameState.mut_low_gravity else 1.0))
 		velocity.y -= grav * delta
-	velocity.x = lerpf(velocity.x, desired_move.x * spd, minf(delta * 9.0, 1.0))
-	velocity.z = lerpf(velocity.z, desired_move.z * spd, minf(delta * 9.0, 1.0))
+
+		# Opportunistic bot walljump when brushing a vertical wall in midair!
+		if is_on_wall() and _walljump_cooldown <= 0.0 and not _has_walljumped_in_air and velocity.y < 3.5:
+			var wn := get_wall_normal()
+			if absf(wn.y) < 0.35:
+				var wn_h := Vector3(wn.x, 0.0, wn.z).normalized()
+				var kick_dir := (desired_move * 0.75 + wn_h * 0.65).normalized()
+				var wj_spd := clampf(hspd_now + 1.8, max_run, max_bhop)
+				velocity.x = kick_dir.x * wj_spd
+				velocity.z = kick_dir.z * wj_spd
+				velocity.y = WALLJUMP_STRAFE_UP_VELOCITY
+				_has_walljumped_in_air = true
+				_walljump_cooldown = WALLJUMP_COOLDOWN
+				play_world_sfx("walljump", -6.0)
+		else:
+			var strafe_side := Vector3(-desired_move.z, 0.0, desired_move.x) * (sin(_ai_bhop_phase) * 0.42)
+			var air_wish := (desired_move + strafe_side).normalized() if desired_move.length_squared() > 0.05 else Vector3.ZERO
+			_apply_air_accelerate(air_wish, max_run, delta)
+			# Gently steer velocity toward desired_move in midair (realistic air-strafe turning!)
+			if desired_move.length_squared() > 0.05 and hspd_now > 1.0:
+				var cur_dir := hvel_now / hspd_now
+				var blended := cur_dir.lerp(desired_move, minf(delta * 3.8, 1.0)).normalized()
+				var gained_spd := minf(hspd_now + delta * 1.15, max_bhop)
+				velocity.x = blended.x * gained_spd
+				velocity.z = blended.z * gained_spd
+
+	var final_h := Vector3(velocity.x, 0.0, velocity.z)
+	var final_spd := final_h.length()
+	if final_spd > max_bhop:
+		final_h = final_h * (max_bhop / final_spd)
+		velocity.x = final_h.x
+		velocity.z = final_h.z
+		final_spd = max_bhop
+
 	move_and_slide()
+
+	# Report AI bot max bhop speed so MVP scoreboard displays real bot speeds!
+	var bot_spd_u := int(round(final_spd * GameState.SPEED_DISPLAY_MULTIPLIER))
+	if bot_spd_u > 260:
+		NetworkManager.report_peer_max_bhop(peer_id, bot_spd_u)
 
 	var look_v := look_target - (global_position + Vector3(0.0, STAND_EYE_Y, 0.0))
 	var horiz_d := Vector2(look_v.x, look_v.z).length()
 	if horiz_d > 0.05:
 		var tyaw := atan2(-look_v.x, -look_v.z)
-		_view_yaw = lerp_angle(_view_yaw, tyaw, minf(delta * 10.0, 1.0))
+		_view_yaw = lerp_angle(_view_yaw, tyaw, minf(delta * 11.0, 1.0))
 		_view_pitch = clampf(atan2(look_v.y, horiz_d), deg_to_rad(-65.0), deg_to_rad(65.0))
 	rotation.y = _view_yaw
 	head_pivot.rotation.x = _view_pitch
@@ -1166,8 +1398,148 @@ func _tick_ai_bot(delta: float) -> void:
 	_net_target_yaw = _view_yaw
 	_net_target_pitch = _view_pitch
 	_animate_remote_character(delta)
-	_tick_footsteps(delta, Vector2(velocity.x, velocity.z).length(), is_on_floor(), false)
+	_tick_footsteps(delta, final_spd, is_on_floor(), false)
 	_broadcast_bot_transform(delta)
+
+
+func _ai_pick_climb_link(goal_pos: Vector3) -> Dictionary:
+	if match_controller == null or not match_controller.has_method("get_climb_links"):
+		return {}
+	var links: Array = match_controller.call("get_climb_links")
+	if links.is_empty():
+		return {}
+	var best: Dictionary = {}
+	var best_score := INF
+	for lv in links:
+		var link: Dictionary = lv
+		var s: Vector3 = link["start"]
+		var e: Vector3 = link["end"]
+		if absf(s.y - global_position.y) > 2.0:
+			continue
+		if e.y <= global_position.y + 0.85:
+			continue
+		var score := global_position.distance_to(s) + e.distance_to(goal_pos) * 0.72
+		if score < best_score:
+			best_score = score
+			best = link
+	return best
+
+
+func _ai_is_walkable_hit(hit: Dictionary) -> bool:
+	if hit.is_empty():
+		return true
+	var n: Vector3 = hit.get("normal", Vector3.ZERO)
+	if n.y > 0.45:
+		return true
+	var col := hit.get("collider", null) as Node
+	if col != null and col.is_in_group(&"walkable_slope"):
+		return true
+	return false
+
+
+func _ai_steer_obstacles(desired_dir: Vector3, climbing_stairs: bool) -> Dictionary:
+	var space := get_world_3d().direct_space_state
+	if space == null or desired_dir.length_squared() < 0.01:
+		return {"dir": desired_dir, "clear_ahead": true, "low_ledge": false}
+	var base_d := Vector3(desired_dir.x, 0.0, desired_dir.z).normalized()
+	var waist := global_position + Vector3(0.0, 1.05, 0.0)
+	var low_o := global_position + Vector3(0.0, 0.36, 0.0)
+	var probe_dist := 1.45 if climbing_stairs else 2.2
+
+	var fwd_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(waist, waist + base_d * probe_dist, 1))
+	var fwd_blocked := not _ai_is_walkable_hit(fwd_hit)
+
+	# Check jumpable low crate / ledge (blocked at ankles, clear at waist!)
+	var low_ledge := false
+	if not fwd_blocked and not climbing_stairs:
+		var low_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(low_o, low_o + base_d * 1.15, 1))
+		if not _ai_is_walkable_hit(low_hit):
+			low_ledge = true
+
+	if not fwd_blocked:
+		return {"dir": base_d, "clear_ahead": not low_ledge, "low_ledge": low_ledge}
+
+	# 7-ray fan steering: find cleanest walkable direction around pillars/walls
+	var angles: Array[float] = [0.42, -0.42, 0.88, -0.88, 1.38, -1.38, PI * 0.72, -PI * 0.72]
+	var best_dir := base_d
+	var best_score := -999.0
+	for ang in angles:
+		var cand_d := base_d.rotated(Vector3.UP, ang)
+		var h := space.intersect_ray(PhysicsRayQueryParameters3D.create(waist, waist + cand_d * 3.2, 1))
+		var clearance := 3.2
+		if not _ai_is_walkable_hit(h):
+			clearance = waist.distance_to(h["position"])
+		var score := cand_d.dot(base_d) * 1.35 + (clearance / 3.2) * 2.2
+		if score > best_score:
+			best_score = score
+			best_dir = cand_d
+	return {"dir": best_dir.normalized(), "clear_ahead": false, "low_ledge": false}
+
+
+func _ai_find_most_open_dir(avoid_dir: Vector3) -> Vector3:
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return -avoid_dir
+	var waist := global_position + Vector3(0.0, 1.05, 0.0)
+	var best_d := Vector3(-avoid_dir.z, 0.0, avoid_dir.x).normalized()
+	var best_clear := -1.0
+	for i in range(8):
+		var a := float(i) * (TAU / 8.0)
+		var d := Vector3(cos(a), 0.0, sin(a))
+		var h := space.intersect_ray(PhysicsRayQueryParameters3D.create(waist, waist + d * 5.0, 1))
+		var clr := 5.0 if _ai_is_walkable_hit(h) else waist.distance_to(h["position"])
+		if d.dot(avoid_dir) > 0.65:
+			clr *= 0.45
+		if clr > best_clear:
+			best_clear = clr
+			best_d = d
+	return best_d
+
+
+func _ai_try_use_ability(move_dir: Vector3, look_dir: Vector3, enemy_dist: float) -> void:
+	var info := get_current_ability_info()
+	var ab_id: String = str(info["id"])
+	_ai_ability_cd = float(info["cd"]) * (0.5 if GameState.mut_fast_abilities else 1.0) + randf_range(0.6, 1.8)
+	var f_dir := move_dir if move_dir.length_squared() > 0.01 else Vector3(look_dir.x, 0.0, look_dir.z).normalized()
+	if f_dir.length_squared() < 0.01:
+		f_dir = -global_transform.basis.z
+	f_dir = f_dir.normalized()
+
+	match ab_id:
+		"dash", "spectral_lunge", "shadow_surge":
+			_speed_boost_timer = 0.65
+			_speed_boost_mult = 1.40
+			velocity.x = f_dir.x * 13.8
+			velocity.z = f_dir.z * 13.8
+			velocity.y = maxf(velocity.y, 2.8)
+		"super_jump", "low_grav_surge", "lightning_chain":
+			_low_grav_timer = 2.5 if ab_id == "low_grav_surge" else 0.0
+			_speed_boost_timer = 1.4
+			_speed_boost_mult = 1.25
+			velocity.x = f_dir.x * 11.5
+			velocity.z = f_dir.z * 11.5
+			velocity.y = 10.6
+		"blood_frenzy":
+			_speed_boost_timer = 2.4
+			_speed_boost_mult = 1.35
+			_freeze_immune_timer = 1.2
+		"cloak", "phase_shift":
+			_cloak_timer = 2.8
+			_speed_boost_timer = 2.8
+			_speed_boost_mult = 1.20
+		"shockwave", "frost_pulse", "acid_zone", "plague_cloud":
+			if enemy_dist > 9.5:
+				_ai_ability_cd = 1.2
+				return
+		_:
+			_speed_boost_timer = 0.75
+			_speed_boost_mult = 1.32
+			velocity.x = f_dir.x * 12.2
+			velocity.z = f_dir.z * 12.2
+			velocity.y = maxf(velocity.y, 3.0)
+
+	if match_controller != null and match_controller.has_method("host_execute_bot_ability"):
+		match_controller.call("host_execute_bot_ability", peer_id, ab_id, global_position + Vector3(0.0, 1.0, 0.0), look_dir)
 
 
 func _broadcast_bot_transform(delta: float) -> void:
@@ -1807,7 +2179,8 @@ func _trigger_character_ability() -> void:
 
 
 func apply_spring_launch(launch_vel: Vector3, keep_horizontal_momentum: bool = true) -> void:
-	if not _is_local_authority() or not is_alive or is_round_locked:
+	var is_host_bot := is_ai_bot and NetworkManager.is_host()
+	if (not _is_local_authority() and not is_host_bot) or not is_alive or is_round_locked:
 		return
 	if role == GameState.Role.ENTITY and is_frozen:
 		return
@@ -1832,8 +2205,11 @@ func apply_spring_launch(launch_vel: Vector3, keep_horizontal_momentum: bool = t
 	velocity.y = maxf(velocity.y * 0.15 + launch_vel.y, launch_vel.y)
 	_air_hspeed_memory = maxf(_air_hspeed_memory, Vector2(velocity.x, velocity.z).length())
 	_burst_sync_ticks = 5
-	play_local_sfx("spring_bounce", -2.5)
-	GameState.rumble_gamepad(0.45, 0.40, 0.12)
+	if is_host_bot:
+		play_world_sfx("spring_bounce", -4.5)
+	else:
+		play_local_sfx("spring_bounce", -2.5)
+		GameState.rumble_gamepad(0.45, 0.40, 0.12)
 
 
 func apply_ability_status(status_type: String, duration: float, knockback: Vector3 = Vector3.ZERO) -> void:

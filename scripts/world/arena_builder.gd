@@ -41,6 +41,7 @@ var _mat_tile_floor: StandardMaterial3D
 var _mat_metal_plate: StandardMaterial3D
 
 var _materials_ready: bool = false
+var _climb_links: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -309,6 +310,7 @@ func _make_dev_grid_mat(base_col: Color, sub_col: Color, line_col: Color) -> Sta
 ## Clears existing map geometry, builds `map_id`, and returns spawn transforms + solo practice dummies.
 func build_map(map_id: int) -> Dictionary:
 	_ensure_materials()
+	_climb_links.clear()
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -338,6 +340,7 @@ func build_map(map_id: int) -> Dictionary:
 		_:
 			result = _build_mirage_yard()
 	_add_invisible_skybox_ceiling()
+	result["climb_links"] = _climb_links.duplicate(true)
 	return result
 
 
@@ -1350,8 +1353,20 @@ func _add_ramp(pos: Vector3, size: Vector3, rot: Vector3, mat: Material) -> void
 	mesh_inst.layers = 1
 	mesh_inst.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	body.add_child(mesh_inst)
+	body.add_to_group(&"walkable_slope")
 
 	add_child(body)
+	# Register ramp bottom -> top navigation link for smart AI pathing!
+	var b := Basis.from_euler(rot)
+	var axis := b.z * (size.z * 0.5) if size.z >= size.x else b.x * (size.x * 0.5)
+	var p_a := pos - axis
+	var p_b := pos + axis
+	if p_a.y > p_b.y:
+		var tmp := p_a
+		p_a = p_b
+		p_b = tmp
+	if p_b.y - p_a.y >= 0.4:
+		_climb_links.append({"start": p_a, "end": p_b, "kind": "ramp"})
 
 
 ## Builds a real stepped staircase rendered in 1 single MultiMesh draw call with a
@@ -1381,7 +1396,12 @@ func _add_staircase(base_start: Vector3, top_end: Vector3, width: float, step_co
 	box_shape.size = Vector3(width, 0.36, slope_len + 0.15)
 	col.shape = box_shape
 	body.add_child(col)
+	body.add_to_group(&"walkable_slope")
 	add_child(body)
+	# Register staircase bottom -> top navigation link for smart AI stair climbing!
+	var s_low := base_start if base_start.y <= top_end.y else top_end
+	var s_high := top_end if base_start.y <= top_end.y else base_start
+	_climb_links.append({"start": s_low, "end": s_high, "kind": "stair"})
 
 	# 2. Crisp visual stepped treads in 1 single MultiMesh draw call
 	var step_d := run / float(step_count)
@@ -1433,6 +1453,12 @@ func _add_spring_pad(pos: Vector3, size: Vector3, launch_vel: Vector3, glow_colo
 	plate.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	plate.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	pad_root.add_child(plate)
+	if launch_vel.y >= 4.0:
+		_climb_links.append({
+			"start": pos,
+			"end": pos + Vector3(launch_vel.x * 0.45, maxf(3.2, launch_vel.y * 0.38), launch_vel.z * 0.45),
+			"kind": "spring",
+		})
 
 	# Dark metallic rim frame around the spring
 	var rim := MeshInstance3D.new()
