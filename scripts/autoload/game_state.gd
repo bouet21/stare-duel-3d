@@ -116,6 +116,15 @@ const CROSSHAIR_COLORS: Array[Dictionary] = [
 	{"name": "Magenta", "color": Color(1.0, 0.30, 0.88)},
 ]
 
+const KNIFE_SKINS: Array[Dictionary] = [
+	{"id": 0, "name": "M9 Bayonet · Sparkling Gaze"},
+	{"id": 1, "name": "M9 Bayonet · Clásico PBR"},
+	{"id": 2, "name": "M9 Bayonet · Doppler Azul"},
+	{"id": 3, "name": "M9 Bayonet · Oro (Gold)"},
+	{"id": 4, "name": "M9 Bayonet · Crimson Red"},
+	{"id": 5, "name": "M9 Bayonet · Acero Táctico"},
+]
+
 const SETTINGS_PATH: String = "user://settings.cfg"
 const MAX_PLAYERS: int = 6
 const ENTITY_ROUNDS_TO_WIN: int = 5
@@ -146,6 +155,7 @@ var gamepad_deadzone: float = 0.14
 var gamepad_invert_y: bool = false
 var gamepad_vibration: bool = true
 var weapon_printstream_skin: bool = false
+var knife_skin_id: int = 0
 var saved_shooter_skin: int = 0
 var saved_entity_skin: int = 0
 var saved_glove_skin: int = 0
@@ -347,6 +357,7 @@ func load_user_settings() -> void:
 	gamepad_invert_y = bool(cfg.get_value("controls", "gamepad_invert_y", gamepad_invert_y))
 	gamepad_vibration = bool(cfg.get_value("controls", "gamepad_vibration", gamepad_vibration))
 	weapon_printstream_skin = bool(cfg.get_value("loadout", "weapon_printstream_skin", weapon_printstream_skin))
+	knife_skin_id = clampi(int(cfg.get_value("loadout", "knife_skin_id", 0)), 0, KNIFE_SKINS.size() - 1)
 	saved_shooter_skin = clampi(int(cfg.get_value("loadout", "shooter_skin", 0)), 0, CharacterCatalog.SHOOTER_SKINS.size() - 1)
 	saved_entity_skin = clampi(int(cfg.get_value("loadout", "entity_skin", 0)), 0, CharacterCatalog.ENTITY_SKINS.size() - 1)
 	saved_glove_skin = clampi(int(cfg.get_value("loadout", "glove_skin", 0)), 0, CharacterCatalog.GLOVE_SKINS.size() - 1)
@@ -402,6 +413,7 @@ func save_user_settings() -> void:
 	cfg.set_value("controls", "gamepad_invert_y", gamepad_invert_y)
 	cfg.set_value("controls", "gamepad_vibration", gamepad_vibration)
 	cfg.set_value("loadout", "weapon_printstream_skin", weapon_printstream_skin)
+	cfg.set_value("loadout", "knife_skin_id", knife_skin_id)
 	cfg.set_value("loadout", "shooter_skin", saved_shooter_skin)
 	cfg.set_value("loadout", "entity_skin", saved_entity_skin)
 	cfg.set_value("loadout", "glove_skin", saved_glove_skin)

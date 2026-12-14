@@ -60,9 +60,11 @@ var _xforms_cached: bool = false
 
 var _usps_mesh: MeshInstance3D = null
 var _usps_root: Node3D = null
+var _deagle_root: Node3D = null
 var _shotgun_root: Node3D = null
 var _knife_root: Node3D = null
 var _knife_blade_pivot: Node3D = null
+var _loaded_knife_skin_id: int = -1
 var _usps_orig_mat: Material = null
 var _usps_printstream_mat: StandardMaterial3D = null
 var _deagle_chrome_mat: StandardMaterial3D = null
@@ -570,78 +572,92 @@ func _configure_viewmodel_meshes(node: Node) -> void:
 		_configure_viewmodel_meshes(c)
 
 
+const DEAGLE_OBJ_PATH: String = "res://assets/models/deagle-sakura/source/deagle.obj"
+const DEAGLE_TEX_PATH: String = "res://assets/models/deagle-sakura/textures/Material__106_-_Default_Texture.png"
+const SHOTGUN_FBX_PATH: String = "res://assets/models/shotgun/source/Shotgun.fbx"
+const SHOTGUN_TEX_DIR: String = "res://assets/models/shotgun/textures/"
+const M9_GAZE_OBJ_PATH: String = "res://assets/models/bayonet-m9-sparkling-gaze-standoff-2/source/Bayonet.obj"
+const M9_GAZE_TEX_PATH: String = "res://assets/models/bayonet-m9-sparkling-gaze-standoff-2/textures/M9_gaze.png"
+const M9_PBR_FBX_PATH: String = "res://assets/models/m9-bayonet-knife/source/M9.fbx"
+const M9_PBR_TEX_DIR: String = "res://assets/models/m9-bayonet-knife/textures/"
+const M9_SET_GLB_PATH: String = "res://assets/models/3d_m9_bayonet_knife_set.glb"
+
+
 func _build_shotgun_and_knife_attachments() -> void:
 	# Mounted in PistolViewmodel 1:1 meter space (aligned right inside the CS2 Sport Gloves!)
-	# 1. Tactical Twin-Barrel Sawed-Off Shotgun (Layer 3 viewmodel)
+
+	# 1. Real 3D Desert Eagle Sakura (deagle.obj + Sakura texture)
+	_deagle_root = Node3D.new()
+	_deagle_root.name = "RealDeagleSakura"
+	_deagle_root.position = Vector3(0.142, -0.142, -0.46)
+	_deagle_root.visible = false
+	add_child(_deagle_root)
+	if ResourceLoader.exists(DEAGLE_OBJ_PATH):
+		var d_mesh := load(DEAGLE_OBJ_PATH) as Mesh
+		if d_mesh != null:
+			var d_mi := MeshInstance3D.new()
+			d_mi.mesh = d_mesh
+			var d_aabb := d_mesh.get_aabb()
+			var d_center := d_aabb.position + d_aabb.size * 0.5
+			var d_scale := 0.0265
+			# Holder flips upside-down obj (rot Z=180) so slide is on top & grip points down, barrel along -Z!
+			var d_holder := Node3D.new()
+			d_holder.scale = Vector3(d_scale, d_scale, d_scale)
+			d_holder.rotation_degrees = Vector3(2.0, 0.0, 180.0)
+			d_mi.position = -d_center
+			var d_mat := StandardMaterial3D.new()
+			if ResourceLoader.exists(DEAGLE_TEX_PATH):
+				d_mat.albedo_texture = load(DEAGLE_TEX_PATH) as Texture2D
+			d_mat.metallic = 0.18
+			d_mat.roughness = 0.34
+			d_mat.clearcoat_enabled = true
+			d_mat.clearcoat = 0.55
+			d_mi.material_override = d_mat
+			d_holder.add_child(d_mi)
+			_deagle_root.add_child(d_holder)
+
+	# 2. Real 3D Pump Shotgun (Shotgun.fbx + full 4K PBR textures!)
 	_shotgun_root = Node3D.new()
-	_shotgun_root.name = "TacticalShotgun"
-	_shotgun_root.position = Vector3(0.145, -0.145, -0.44)
+	_shotgun_root.name = "RealPumpShotgun"
+	_shotgun_root.position = Vector3(0.150, -0.114, -0.40)
+	_shotgun_root.rotation_degrees = Vector3(2.0, 4.0, 0.0)
 	_shotgun_root.visible = false
 	add_child(_shotgun_root)
+	if ResourceLoader.exists(SHOTGUN_FBX_PATH):
+		var sg_scn := load(SHOTGUN_FBX_PATH) as PackedScene
+		if sg_scn != null:
+			var sg_inst := sg_scn.instantiate() as Node3D
+			var sg_mat := StandardMaterial3D.new()
+			if ResourceLoader.exists(SHOTGUN_TEX_DIR + "DefaultMaterial_BC.png"):
+				sg_mat.albedo_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_BC.png") as Texture2D
+			sg_mat.albedo_color = Color(1.35, 1.35, 1.35)
+			if ResourceLoader.exists(SHOTGUN_TEX_DIR + "DefaultMaterial_M.png"):
+				sg_mat.metallic = 0.35
+				sg_mat.metallic_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_M.png") as Texture2D
+			if ResourceLoader.exists(SHOTGUN_TEX_DIR + "DefaultMaterial_R.png"):
+				sg_mat.roughness = 0.62
+				sg_mat.roughness_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_R.png") as Texture2D
+			if ResourceLoader.exists(SHOTGUN_TEX_DIR + "DefaultMaterial_N.png"):
+				sg_mat.normal_enabled = true
+				sg_mat.normal_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_N.png") as Texture2D
+			if ResourceLoader.exists(SHOTGUN_TEX_DIR + "DefaultMaterial_AO.png"):
+				sg_mat.ao_enabled = true
+				sg_mat.ao_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_AO.png") as Texture2D
+			for m_node in sg_inst.find_children("*", "MeshInstance3D", true, false):
+				(m_node as MeshInstance3D).material_override = sg_mat
+			# Barrel points along +X at y=1.53 (trigger at x=-0.42) -> shift trigger to origin & rotate +90° Y so barrel points straight along -Z!
+			var sg_holder := Node3D.new()
+			sg_holder.rotation_degrees = Vector3(0.0, 90.0, 0.0)
+			sg_holder.scale = Vector3(0.32, 0.32, 0.32)
+			sg_inst.position = Vector3(0.42, -1.53, 0.0)
+			sg_holder.add_child(sg_inst)
+			_shotgun_root.add_child(sg_holder)
 
-	var gun_metal := StandardMaterial3D.new()
-	gun_metal.albedo_color = Color(0.20, 0.22, 0.26)
-	gun_metal.metallic = 0.85
-	gun_metal.roughness = 0.28
-	var gun_wood := StandardMaterial3D.new()
-	gun_wood.albedo_color = Color(0.42, 0.22, 0.11)
-	gun_wood.roughness = 0.58
-
-	var recv := MeshInstance3D.new()
-	var rb := BoxMesh.new()
-	rb.size = Vector3(0.056, 0.072, 0.22)
-	recv.mesh = rb
-	recv.position = Vector3(0.0, 0.03, -0.05)
-	recv.material_override = gun_metal
-	_shotgun_root.add_child(recv)
-
-	for bx in [-0.017, 0.017]:
-		var barrel := MeshInstance3D.new()
-		var bc := CylinderMesh.new()
-		bc.top_radius = 0.014
-		bc.bottom_radius = 0.014
-		bc.height = 0.42
-		barrel.mesh = bc
-		barrel.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-		barrel.position = Vector3(bx, 0.050, -0.28)
-		barrel.material_override = gun_metal
-		_shotgun_root.add_child(barrel)
-
-	var sight := MeshInstance3D.new()
-	var sb := BoxMesh.new()
-	sb.size = Vector3(0.010, 0.014, 0.012)
-	sight.mesh = sb
-	sight.position = Vector3(0.0, 0.068, -0.47)
-	var sight_mat := StandardMaterial3D.new()
-	sight_mat.albedo_color = Color(1.0, 0.45, 0.15)
-	sight_mat.emission_enabled = true
-	sight_mat.emission = Color(1.0, 0.45, 0.15)
-	sight_mat.emission_energy_multiplier = 1.6
-	sight.material_override = sight_mat
-	_shotgun_root.add_child(sight)
-
-	var pump := MeshInstance3D.new()
-	var pb := BoxMesh.new()
-	pb.size = Vector3(0.060, 0.046, 0.18)
-	pump.mesh = pb
-	pump.position = Vector3(0.0, 0.012, -0.24)
-	pump.material_override = gun_wood
-	_shotgun_root.add_child(pump)
-
-	var grip := MeshInstance3D.new()
-	var gb := BoxMesh.new()
-	gb.size = Vector3(0.044, 0.11, 0.054)
-	grip.mesh = gb
-	grip.position = Vector3(0.0, -0.025, 0.05)
-	grip.rotation_degrees = Vector3(24.0, 0.0, 0.0)
-	grip.material_override = gun_wood
-	_shotgun_root.add_child(grip)
-
-	# 2. Sleek CS2-style Tactical Karambit Knife (with 360° finger-ring spin pivot for [F] Inspect!)
+	# 3. Real 3D M9 Bayonet Knife (6 selectable skins!) angled inward in iconic CS2 combat hold so flat blade & skin art face camera!
 	_knife_root = Node3D.new()
-	_knife_root.name = "TacticalKnife"
-	_knife_root.position = Vector3(0.140, -0.115, -0.43)
-	_knife_root.rotation_degrees = Vector3(10.0, -16.0, -14.0)
+	_knife_root.name = "RealM9Bayonet"
+	_knife_root.position = Vector3(0.155, -0.132, -0.44)
+	_knife_root.rotation_degrees = Vector3(10.0, 48.0, 14.0)
 	_knife_root.visible = false
 	add_child(_knife_root)
 
@@ -649,54 +665,117 @@ func _build_shotgun_and_knife_attachments() -> void:
 	_knife_blade_pivot.position = Vector3.ZERO
 	_knife_root.add_child(_knife_blade_pivot)
 
-	var handle_mat := StandardMaterial3D.new()
-	handle_mat.albedo_color = Color(0.10, 0.11, 0.15)
-	handle_mat.roughness = 0.42
-	handle_mat.metallic = 0.45
-	var blade_mat := StandardMaterial3D.new()
-	blade_mat.albedo_color = Color(0.18, 0.82, 1.0)
-	blade_mat.metallic = 0.88
-	blade_mat.roughness = 0.14
-	blade_mat.emission_enabled = true
-	blade_mat.emission = Color(0.16, 0.72, 1.0)
-	blade_mat.emission_energy_multiplier = 0.65
+	_rebuild_m9_knife_skin(GameState.knife_skin_id)
 
-	var kh := MeshInstance3D.new()
-	var khm := BoxMesh.new()
-	khm.size = Vector3(0.024, 0.036, 0.13)
-	kh.mesh = khm
-	kh.material_override = handle_mat
-	_knife_blade_pivot.add_child(kh)
-
-	var ring := MeshInstance3D.new()
-	var rm := TorusMesh.new()
-	rm.inner_radius = 0.016
-	rm.outer_radius = 0.025
-	ring.mesh = rm
-	ring.rotation_degrees = Vector3(0.0, 0.0, 90.0)
-	ring.position = Vector3(0.0, 0.0, 0.078)
-	ring.material_override = handle_mat
-	_knife_blade_pivot.add_child(ring)
-
-	var b1 := MeshInstance3D.new()
-	var b1m := BoxMesh.new()
-	b1m.size = Vector3(0.009, 0.038, 0.16)
-	b1.mesh = b1m
-	b1.position = Vector3(0.0, 0.014, -0.125)
-	b1.rotation_degrees = Vector3(14.0, 0.0, 0.0)
-	b1.material_override = blade_mat
-	_knife_blade_pivot.add_child(b1)
-
-	var b2 := MeshInstance3D.new()
-	var b2m := PrismMesh.new()
-	b2m.size = Vector3(0.008, 0.115, 0.036)
-	b2.mesh = b2m
-	b2.position = Vector3(0.0, 0.044, -0.225)
-	b2.rotation_degrees = Vector3(-68.0, 0.0, 0.0)
-	b2.material_override = blade_mat
-	_knife_blade_pivot.add_child(b2)
-
+	_configure_viewmodel_meshes(_deagle_root)
 	_configure_viewmodel_meshes(_shotgun_root)
+	_configure_viewmodel_meshes(_knife_root)
+
+
+func _rebuild_m9_knife_skin(skin_id: int) -> void:
+	if _knife_blade_pivot == null:
+		return
+	var clamped := clampi(skin_id, 0, GameState.KNIFE_SKINS.size() - 1)
+	if clamped == _loaded_knife_skin_id and _knife_blade_pivot.get_child_count() > 0:
+		return
+	_loaded_knife_skin_id = clamped
+	for ch in _knife_blade_pivot.get_children():
+		_knife_blade_pivot.remove_child(ch)
+		ch.queue_free()
+
+	if clamped == 0 and ResourceLoader.exists(M9_GAZE_OBJ_PATH):
+		# Skin 0: M9 Bayonet Sparkling Gaze (Bayonet.obj + M9_gaze.png)
+		var b_mesh := load(M9_GAZE_OBJ_PATH) as Mesh
+		if b_mesh != null:
+			var mi := MeshInstance3D.new()
+			mi.mesh = b_mesh
+			var mat := StandardMaterial3D.new()
+			if ResourceLoader.exists(M9_GAZE_TEX_PATH):
+				var gaze_tex := load(M9_GAZE_TEX_PATH) as Texture2D
+				mat.albedo_texture = gaze_tex
+				mat.emission_enabled = true
+				mat.emission_texture = gaze_tex
+				mat.emission_energy_multiplier = 0.28
+			mat.metallic = 0.28
+			mat.roughness = 0.28
+			mat.clearcoat_enabled = true
+			mat.clearcoat = 0.72
+			mi.material_override = mat
+			mi.rotation_degrees = Vector3(0.0, 180.0, 0.0) # +Z blade -> -Z forward!
+			mi.scale = Vector3(1.24, 1.24, 1.24)
+			mi.position = Vector3(0.0, 0.0, -0.02)
+			_knife_blade_pivot.add_child(mi)
+	elif clamped == 1 and ResourceLoader.exists(M9_PBR_FBX_PATH):
+		# Skin 1: M9 Bayonet Clásico Full PBR (M9.fbx + 5 PBR maps)
+		var m9_scn := load(M9_PBR_FBX_PATH) as PackedScene
+		if m9_scn != null:
+			var inst := m9_scn.instantiate() as Node3D
+			var mat := StandardMaterial3D.new()
+			if ResourceLoader.exists(M9_PBR_TEX_DIR + "M9_BaseColor.png"):
+				mat.albedo_texture = load(M9_PBR_TEX_DIR + "M9_BaseColor.png") as Texture2D
+			mat.albedo_color = Color(1.3, 1.3, 1.3)
+			if ResourceLoader.exists(M9_PBR_TEX_DIR + "M9_Metallic.png"):
+				mat.metallic = 0.38
+				mat.metallic_texture = load(M9_PBR_TEX_DIR + "M9_Metallic.png") as Texture2D
+			if ResourceLoader.exists(M9_PBR_TEX_DIR + "M9_Roughness.png"):
+				mat.roughness = 0.65
+				mat.roughness_texture = load(M9_PBR_TEX_DIR + "M9_Roughness.png") as Texture2D
+			if ResourceLoader.exists(M9_PBR_TEX_DIR + "M9_Normal.png"):
+				mat.normal_enabled = true
+				mat.normal_texture = load(M9_PBR_TEX_DIR + "M9_Normal.png") as Texture2D
+			if ResourceLoader.exists(M9_PBR_TEX_DIR + "M9_Ambient_Occulsion.png"):
+				mat.ao_enabled = true
+				mat.ao_texture = load(M9_PBR_TEX_DIR + "M9_Ambient_Occulsion.png") as Texture2D
+			for m_node in inst.find_children("*", "MeshInstance3D", true, false):
+				(m_node as MeshInstance3D).material_override = mat
+			inst.rotation_degrees = Vector3(0.0, 180.0, 0.0) # +Z blade -> -Z forward!
+			inst.scale = Vector3(1.24, 1.24, 1.24)
+			inst.position = Vector3(0.0, 0.0, -0.06)
+			_knife_blade_pivot.add_child(inst)
+	elif ResourceLoader.exists(M9_SET_GLB_PATH):
+		# Skins 2..5: M9 Bayonet Knife Set GLB (BLUE_0, GOLD_1, GRADIENT_2, SIMPLE_3)
+		var set_names: Array[String] = ["M9 Bayonet BLUE_0", "M9 Bayonet GOLD_1", "M9 Bayonet GRADIENT_2", "M9 Bayonet SIMPLE_3"]
+		var target_name: String = set_names[clampi(clamped - 2, 0, set_names.size() - 1)]
+		var glb_scn := load(M9_SET_GLB_PATH) as PackedScene
+		if glb_scn != null:
+			var glb_root := glb_scn.instantiate() as Node3D
+			var picked := glb_root.find_child(target_name, true, false) as Node3D
+			if picked != null:
+				var holder := Node3D.new()
+				# Exact right-handed basis (det=+1):
+				# local -Y (blade) -> -Z (forward), local -X (sawback/ring) -> +Y (up), local +Z (thickness) -> -X!
+				holder.basis = Basis(Vector3(0.0, -1.0, 0.0), Vector3(0.0, 0.0, 1.0), Vector3(-1.0, 0.0, 0.0)).scaled(Vector3(0.095, 0.095, 0.095))
+				holder.position = Vector3(0.0, -0.01, -0.02)
+				for sub in picked.get_children():
+					if sub is MeshInstance3D:
+						var dup := (sub as MeshInstance3D).duplicate() as MeshInstance3D
+						# Normalize internal offset of GRADIENT_2 / SIMPLE_3 vs BLUE_0 / GOLD_1
+						dup.position = Vector3(0.0, -0.31 if clamped >= 4 else 0.0, 0.0)
+						# Tune GLB materials so Doppler Blue, Gold, Crimson & Silver shine crisply in dark maps!
+						if dup.mesh != null and dup.mesh.get_surface_count() > 0:
+							var orig_mat := dup.mesh.surface_get_material(0)
+							if orig_mat is StandardMaterial3D:
+								var sm := (orig_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+								var col := sm.albedo_color
+								var luma := col.r * 0.3 + col.g * 0.59 + col.b * 0.11
+								if luma < 0.06:
+									# Matte dark grip/guard -> charcoal polymer so sculpted ribs show
+									sm.albedo_color = Color(0.14, 0.15, 0.17)
+									sm.metallic = 0.15
+									sm.roughness = 0.58
+								else:
+									sm.metallic = minf(sm.metallic, 0.45)
+									sm.roughness = clampf(sm.roughness, 0.22, 0.38)
+									sm.clearcoat_enabled = true
+									sm.clearcoat = 0.72
+									sm.emission_enabled = true
+									sm.emission = col
+									sm.emission_energy_multiplier = 0.12
+								dup.set_surface_override_material(0, sm)
+						holder.add_child(dup)
+				_knife_blade_pivot.add_child(holder)
+			glb_root.free()
+
 	_configure_viewmodel_meshes(_knife_root)
 
 
@@ -705,13 +784,16 @@ func set_weapon_mode(weapon_id: int, holding_knife: bool) -> void:
 	_holding_knife = holding_knife
 	_inspect_timer = 0.0
 	if _usps_root != null:
-		_usps_root.visible = (not holding_knife) and (weapon_id != GameState.WeaponType.SHOTGUN)
-		var sc := 0.0108 if weapon_id == GameState.WeaponType.DEAGLE else 0.0095
-		_usps_root.scale = Vector3(sc, sc, sc)
+		_usps_root.visible = (not holding_knife) and (weapon_id == GameState.WeaponType.USPS)
+		_usps_root.scale = Vector3(0.0095, 0.0095, 0.0095)
+	if _deagle_root != null:
+		_deagle_root.visible = (not holding_knife) and (weapon_id == GameState.WeaponType.DEAGLE)
 	if _shotgun_root != null:
 		_shotgun_root.visible = (not holding_knife) and (weapon_id == GameState.WeaponType.SHOTGUN)
 	if _knife_root != null:
 		_knife_root.visible = holding_knife
+		if holding_knife:
+			_rebuild_m9_knife_skin(GameState.knife_skin_id)
 	_apply_weapon_skin()
 
 
@@ -1000,16 +1082,18 @@ func update_animation(
 		var iprog := 1.0 - (_inspect_timer / 2.2)
 		var env := sin(clampf(iprog, 0.0, 1.0) * PI)
 		if _holding_knife:
-			insp_pos = Vector3(-0.04 * env, 0.035 * env, -0.02 * env)
-			insp_rot = Vector3(0.22 * env, 0.35 * env, 0.45 * env)
+			insp_pos = Vector3(-0.075 * env, 0.048 * env, -0.025 * env)
+			insp_rot = Vector3(0.28 * env, 0.72 * env, -0.35 * env)
 			if _knife_blade_pivot != null:
-				_knife_blade_pivot.rotation.x = iprog * TAU * 2.0
+				_knife_blade_pivot.rotation.z = sin(iprog * TAU) * 1.45
+				_knife_blade_pivot.rotation.y = env * 0.45
 		else:
 			insp_pos = Vector3(-0.065 * env, 0.032 * env, -0.035 * env)
 			var flip := sin(iprog * TAU) * 0.55
 			insp_rot = Vector3(0.18 * env, 0.62 * env + flip * 0.25, -0.58 * env + flip * 0.45)
 	elif _knife_blade_pivot != null:
-		_knife_blade_pivot.rotation.x = lerpf(_knife_blade_pivot.rotation.x, 0.0, minf(delta * 14.0, 1.0))
+		_knife_blade_pivot.rotation.z = lerpf(_knife_blade_pivot.rotation.z, 0.0, minf(delta * 14.0, 1.0))
+		_knife_blade_pivot.rotation.y = lerpf(_knife_blade_pivot.rotation.y, 0.0, minf(delta * 14.0, 1.0))
 
 	if _knife_slash_timer > 0.0:
 		_knife_slash_timer = maxf(0.0, _knife_slash_timer - delta)

@@ -86,6 +86,7 @@ var _shooter_skin_opt: OptionButton
 var _glove_skin_opt: OptionButton
 var _entity_skin_opt: OptionButton
 var _weapon_skin_opt: OptionButton
+var _knife_skin_opt: OptionButton
 var _shooter_ability_lbl: Label
 var _entity_ability_lbl: Label
 var _locker_view_agent_btn: Button
@@ -808,7 +809,7 @@ func _build_locker_page(parent: Control) -> void:
 	_page_locker.add_child(locker_card)
 
 	var lv := VBoxContainer.new()
-	lv.add_theme_constant_override("separation", 11)
+	lv.add_theme_constant_override("separation", 9)
 	locker_card.add_child(lv)
 
 	lv.add_child(UiTheme.make_section_header("TAQUILLA DE PERSONAJES", UiTheme.COL_CYAN))
@@ -821,7 +822,7 @@ func _build_locker_page(parent: Control) -> void:
 	_locker_view_agent_btn = Button.new()
 	_locker_view_agent_btn.text = "🔫 VER AGENTE"
 	_locker_view_agent_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_locker_view_agent_btn.custom_minimum_size = Vector2(0, 34)
+	_locker_view_agent_btn.custom_minimum_size = Vector2(0, 32)
 	_locker_view_agent_btn.pressed.connect(func() -> void:
 		_preview_as_entity = false
 		_update_preview_buttons()
@@ -832,7 +833,7 @@ func _build_locker_page(parent: Control) -> void:
 	_locker_view_entity_btn = Button.new()
 	_locker_view_entity_btn.text = "👁 VER EL ENTE"
 	_locker_view_entity_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_locker_view_entity_btn.custom_minimum_size = Vector2(0, 34)
+	_locker_view_entity_btn.custom_minimum_size = Vector2(0, 32)
 	_locker_view_entity_btn.pressed.connect(func() -> void:
 		_preview_as_entity = true
 		_update_preview_buttons()
@@ -842,8 +843,18 @@ func _build_locker_page(parent: Control) -> void:
 
 	lv.add_child(UiTheme.make_divider())
 
+	var locker_scroll := ScrollContainer.new()
+	locker_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	locker_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lv.add_child(locker_scroll)
+
+	var sv := VBoxContainer.new()
+	sv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sv.add_theme_constant_override("separation", 8)
+	locker_scroll.add_child(sv)
+
 	# Shooter Agent selector + ability pill
-	_shooter_skin_opt = _add_loadout_selector(lv, "AGENTE", UiTheme.COL_CYAN)
+	_shooter_skin_opt = _add_loadout_selector(sv, "AGENTE", UiTheme.COL_CYAN)
 	for s in CharacterCatalog.SHOOTER_SKINS:
 		_shooter_skin_opt.add_item(str(s["name"]), int(s["id"]))
 	_shooter_skin_opt.selected = NetworkManager.local_shooter_skin
@@ -854,8 +865,8 @@ func _build_locker_page(parent: Control) -> void:
 	)
 
 	var s_ab_card := PanelContainer.new()
-	s_ab_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.05, 0.08, 0.12, 0.90), UiTheme.COL_CYAN_DARK, 8, 12, 8, 1))
-	lv.add_child(s_ab_card)
+	s_ab_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.05, 0.08, 0.12, 0.90), UiTheme.COL_CYAN_DARK, 8, 10, 6, 1))
+	sv.add_child(s_ab_card)
 	_shooter_ability_lbl = Label.new()
 	_shooter_ability_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_shooter_ability_lbl.add_theme_font_size_override("font_size", 11)
@@ -863,14 +874,14 @@ func _build_locker_page(parent: Control) -> void:
 	s_ab_card.add_child(_shooter_ability_lbl)
 
 	# Gloves selector
-	_glove_skin_opt = _add_loadout_selector(lv, "GUANTES", Color(1.0, 0.38, 0.72))
+	_glove_skin_opt = _add_loadout_selector(sv, "GUANTES", Color(1.0, 0.38, 0.72))
 	for g in CharacterCatalog.GLOVE_SKINS:
 		_glove_skin_opt.add_item(str(g["name"]), int(g["id"]))
 	_glove_skin_opt.selected = NetworkManager.local_glove_skin
 	_glove_skin_opt.item_selected.connect(_on_character_skin_changed)
 
 	# Entity selector + ability pill
-	_entity_skin_opt = _add_loadout_selector(lv, "EL ENTE", UiTheme.COL_CRIMSON)
+	_entity_skin_opt = _add_loadout_selector(sv, "EL ENTE", UiTheme.COL_CRIMSON)
 	for e in CharacterCatalog.ENTITY_SKINS:
 		_entity_skin_opt.add_item(str(e["name"]), int(e["id"]))
 	_entity_skin_opt.selected = NetworkManager.local_entity_skin
@@ -881,8 +892,8 @@ func _build_locker_page(parent: Control) -> void:
 	)
 
 	var e_ab_card := PanelContainer.new()
-	e_ab_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.11, 0.04, 0.06, 0.90), UiTheme.COL_CRIMSON_DIM, 8, 12, 8, 1))
-	lv.add_child(e_ab_card)
+	e_ab_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.11, 0.04, 0.06, 0.90), UiTheme.COL_CRIMSON_DIM, 8, 10, 6, 1))
+	sv.add_child(e_ab_card)
 	_entity_ability_lbl = Label.new()
 	_entity_ability_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_entity_ability_lbl.add_theme_font_size_override("font_size", 11)
@@ -890,7 +901,7 @@ func _build_locker_page(parent: Control) -> void:
 	e_ab_card.add_child(_entity_ability_lbl)
 
 	# Weapon skin selector
-	_weapon_skin_opt = _add_loadout_selector(lv, "ACABADO USP-S", UiTheme.COL_AMBER)
+	_weapon_skin_opt = _add_loadout_selector(sv, "ACABADO USP-S", UiTheme.COL_AMBER)
 	_weapon_skin_opt.add_item("USP-S Clásica", 0)
 	_weapon_skin_opt.add_item("USP-S Printstream", 1)
 	_weapon_skin_opt.selected = 1 if GameState.weapon_printstream_skin else 0
@@ -899,13 +910,19 @@ func _build_locker_page(parent: Control) -> void:
 		GameState.save_user_settings()
 	)
 
-	var sp := Control.new()
-	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	lv.add_child(sp)
+	# M9 Bayonet knife skin selector (6 real 3D skins!)
+	_knife_skin_opt = _add_loadout_selector(sv, "CUCHILLO M9 BAYONET", Color(0.52, 0.92, 1.0))
+	for ks in GameState.KNIFE_SKINS:
+		_knife_skin_opt.add_item(str(ks["name"]), int(ks["id"]))
+	_knife_skin_opt.selected = clampi(GameState.knife_skin_id, 0, GameState.KNIFE_SKINS.size() - 1)
+	_knife_skin_opt.item_selected.connect(func(idx: int) -> void:
+		GameState.knife_skin_id = _knife_skin_opt.get_item_id(idx)
+		GameState.save_user_settings()
+	)
 
 	var back_play_btn := Button.new()
 	back_play_btn.text = "✓ GUARDAR Y VOLVER A JUGAR"
-	back_play_btn.custom_minimum_size = Vector2(0, 42)
+	back_play_btn.custom_minimum_size = Vector2(0, 40)
 	UiTheme.style_button(back_play_btn, "play_gold", 14)
 	back_play_btn.pressed.connect(func() -> void: _set_page(0))
 	lv.add_child(back_play_btn)

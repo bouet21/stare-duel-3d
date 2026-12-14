@@ -275,15 +275,24 @@ func _setup_local_horror_lights() -> void:
 	_entity_vision_beam.visible = false
 	camera.add_child(_entity_vision_beam)
 
-	# 3. Soft Layer-3-only fill light so CS2 Sport Gloves & USP-S stay crisp & readable in dark rooms!
+	# 3. Dedicated Layer-3-only 2-point studio rig positioned on the LEFT-TOP side (illuminating the camera-facing faces of gloves, Deagle Sakura, Shotgun PBR & M9 Bayonet!)
 	_viewmodel_fill_light = OmniLight3D.new()
 	_viewmodel_fill_light.name = "ViewmodelFillLight"
-	_viewmodel_fill_light.position = Vector3(0.05, 0.24, -0.22)
-	_viewmodel_fill_light.light_color = Color(0.88, 0.93, 1.0)
-	_viewmodel_fill_light.light_energy = 1.45
-	_viewmodel_fill_light.omni_range = 3.5
+	_viewmodel_fill_light.position = Vector3(-0.20, 0.26, -0.22)
+	_viewmodel_fill_light.light_color = Color(0.98, 0.99, 1.0)
+	_viewmodel_fill_light.light_energy = 3.2
+	_viewmodel_fill_light.omni_range = 4.5
 	_viewmodel_fill_light.light_cull_mask = 4
 	camera.add_child(_viewmodel_fill_light)
+
+	var vm_rim := OmniLight3D.new()
+	vm_rim.name = "ViewmodelRimLight"
+	vm_rim.position = Vector3(0.32, 0.16, -0.58)
+	vm_rim.light_color = Color(0.86, 0.94, 1.0)
+	vm_rim.light_energy = 1.9
+	vm_rim.omni_range = 4.0
+	vm_rim.light_cull_mask = 4
+	camera.add_child(vm_rim)
 
 
 func _setup_xray_materials() -> void:
