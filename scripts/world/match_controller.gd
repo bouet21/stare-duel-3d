@@ -348,29 +348,193 @@ func _physics_process(delta: float) -> void:
 # ==============================================================================
 # ROUND LIFECYCLE (HOST-AUTHORITATIVE)
 # ==============================================================================
-func _offset_spawn_transform(base_tf: Transform3D, slot_idx: int) -> Transform3D:
-	if slot_idx <= 0:
-		return base_tf
-	var offsets: Array[Vector3] = [
-		Vector3(1.5, 0.0, 0.0),
-		Vector3(-1.5, 0.0, 0.0),
-		Vector3(0.0, 0.0, 1.5),
-		Vector3(1.4, 0.0, 1.3),
-		Vector3(-1.4, 0.0, 1.3),
-	]
-	var local_off: Vector3 = offsets[(slot_idx - 1) % offsets.size()]
-	var world_off: Vector3 = base_tf.basis * local_off
-	var desired_pos: Vector3 = base_tf.origin + world_off
+func _get_map_playable_bounds() -> Dictionary:
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	if arena_builder != null:
+		for child in arena_builder.get_children():
+			if child is StaticBody3D and not child.is_in_group(&"invisible_barrier"):
+				var sb := child as StaticBody3D
+				for sub in sb.get_children():
+					if sub is CollisionShape3D and (sub as CollisionShape3D).shape is BoxShape3D:
+						var bs := (sub as CollisionShape3D).shape as BoxShape3D
+						# Main floor slabs define the playable footprint cleanly
+						if bs.size.x >= 18.0 and bs.size.z >= 18.0 and sb.position.y <= 0.5:
+							min_x = minf(min_x, sb.position.x - bs.size.x * 0.5)
+							max_x = maxf(max_x, sb.position.x + bs.size.x * 0.5)
+							min_z = minf(min_z, sb.position.z - bs.size.z * 0.5)
+							max_z = maxf(max_z, sb.position.z + bs.size.z * 0.5)
+	if min_x == INF:
+		min_x = -24.0
+		max_x = 24.0
+		min_z = -20.0
+		max_z = 20.0
+	# Inset safely inside perimeter walls
+	var inset := 3.4
+	if max_x - min_x > inset * 2.5:
+		min_x += inset
+		max_x -= inset
+	if max_z - min_z > inset * 2.5:
+		min_z += inset
+		max_z -= inset
+	return {"min_x": min_x, "max_x": max_x, "min_z": min_z, "max_z": max_z}
+
+
+func _probe_safe_spawn_at(world_x: float, world_z: float, max_y_allow: float, barrier_rids: Array[RID]) -> Dictionary:
 	var world := get_world_3d()
-	if world != null and world.direct_space_state != null:
-		var start := base_tf.origin + Vector3(0.0, 0.9, 0.0)
-		var end := desired_pos + Vector3(0.0, 0.9, 0.0)
-		if not world.direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(start, end, 1)).is_empty():
-			# Try inverted offset if blocked by a wall
-			desired_pos = base_tf.origin - world_off * 0.85
-	var out_tf := base_tf
-	out_tf.origin = desired_pos
-	return out_tf
+	if world == null or world.direct_space_state == null:
+		return {}
+	var space := world.direct_space_state
+	# Cast from sky down to find walkable floor surface (excluding invisible skybox ceiling!)
+	var q_down := PhysicsRayQueryParameters3D.create(Vector3(world_x, 16.0, world_z), Vector3(world_x, -1.0, world_z), 1, barrier_rids)
+	var hit := space.intersect_ray(q_down)
+	if hit.is_empty():
+		return {}
+	var n: Vector3 = hit["normal"]
+	if n.y < 0.90:
+		return {}
+	var hp: Vector3 = hit["position"]
+	if hp.y < -0.2 or hp.y > max_y_allow:
+		return {}
+	var col_n := hit.get("collider", null) as Node
+	if col_n != null and (col_n.is_in_group(&"invisible_barrier") or col_n.is_in_group(&"walkable_slope")):
+		return {}
+
+	var feet := hp + Vector3(0.0, 0.12, 0.0)
+	# 1. Confirm solid floor footprint around feet (never spawn half off a ledge/pillar!)
+	for off in [Vector3(0.85, 0.0, 0.0), Vector3(-0.85, 0.0, 0.0), Vector3(0.0, 0.0, 0.85), Vector3(0.0, 0.0, -0.85)]:
+		var fq := PhysicsRayQueryParameters3D.create(feet + off + Vector3(0.0, 0.55, 0.0), feet + off - Vector3(0.0, 0.65, 0.0), 1, barrier_rids)
+		var fh := space.intersect_ray(fq)
+		if fh.is_empty() or absf((fh["position"] as Vector3).y - hp.y) > 0.35:
+			return {}
+
+	# 2. Confirm clear headroom (2.15m tall)
+	var hq := PhysicsRayQueryParameters3D.create(feet + Vector3(0.0, 0.25, 0.0), feet + Vector3(0.0, 2.20, 0.0), 1, barrier_rids)
+	if not space.intersect_ray(hq).is_empty():
+		return {}
+
+	# 3. Confirm horizontal capsule clearance (1.05m radius in 8 directions at ankles & head!)
+	for h_y in [0.45, 1.55]:
+		var center := feet + Vector3(0.0, h_y, 0.0)
+		for i in range(8):
+			var a := float(i) * (TAU / 8.0)
+			var dir := Vector3(cos(a), 0.0, sin(a))
+			var rq := PhysicsRayQueryParameters3D.create(center, center + dir * 1.05, 1, barrier_rids)
+			if not space.intersect_ray(rq).is_empty():
+				return {}
+
+	# Face toward arena center cleanly
+	var to_center := Vector3(-feet.x, 0.0, -feet.z)
+	var yaw := atan2(-to_center.x, -to_center.z) if to_center.length_squared() > 0.25 else 0.0
+	return {"tf": Transform3D(Basis(Vector3.UP, yaw), feet), "pos": feet}
+
+
+func _generate_valid_spawn_candidates() -> Array[Transform3D]:
+	var out: Array[Transform3D] = [
+		spawn_entity.global_transform,
+		spawn_shooter_a.global_transform,
+		spawn_shooter_b.global_transform,
+	]
+	var barrier_rids: Array[RID] = []
+	if arena_builder != null:
+		for ch in arena_builder.get_children():
+			if ch is StaticBody3D and ch.is_in_group(&"invisible_barrier"):
+				barrier_rids.append((ch as StaticBody3D).get_rid())
+
+	var bounds := _get_map_playable_bounds()
+	var min_x: float = float(bounds["min_x"])
+	var max_x: float = float(bounds["max_x"])
+	var min_z: float = float(bounds["min_z"])
+	var max_z: float = float(bounds["max_z"])
+	var max_y_allow := maxf(maxf(spawn_shooter_a.global_position.y, spawn_shooter_b.global_position.y), spawn_entity.global_position.y) + 2.0
+	max_y_allow = maxf(max_y_allow, 4.5)
+
+	# Sample an evenly spaced 7x7 grid across the entire arena with slight round-to-round jitter
+	var cols := 7
+	var rows := 7
+	var step_x := (max_x - min_x) / float(maxi(cols - 1, 1))
+	var step_z := (max_z - min_z) / float(maxi(rows - 1, 1))
+	for gx in range(cols):
+		for gz in range(rows):
+			var wx := clampf(min_x + float(gx) * step_x + randf_range(-step_x * 0.22, step_x * 0.22), min_x, max_x)
+			var wz := clampf(min_z + float(gz) * step_z + randf_range(-step_z * 0.22, step_z * 0.22), min_z, max_z)
+			var res := _probe_safe_spawn_at(wx, wz, max_y_allow, barrier_rids)
+			if not res.is_empty():
+				out.append(res["tf"] as Transform3D)
+	return out
+
+
+func _compute_separated_spawns(peer_ids: Array, entity_ids: Array[int]) -> Dictionary:
+	var spawns_dict: Dictionary = {}
+	var candidates := _generate_valid_spawn_candidates()
+	var placed_positions: Array[Vector3] = []
+	var placed_entity_positions: Array[Vector3] = []
+	var space := get_world_3d().direct_space_state if get_world_3d() != null else null
+
+	# 1. Place Entities first (Entity 0 on map's Entity spawn; Entity 1+ farthest away!)
+	for ei in range(entity_ids.size()):
+		var eid := entity_ids[ei]
+		var chosen_tf: Transform3D = spawn_entity.global_transform
+		if ei > 0 and candidates.size() > 1:
+			var best_score := -1.0
+			for tf in candidates:
+				var p := tf.origin
+				var min_d := INF
+				for pp in placed_positions:
+					min_d = minf(min_d, p.distance_to(pp))
+				if min_d > best_score:
+					best_score = min_d
+					chosen_tf = tf
+		spawns_dict[eid] = chosen_tf
+		placed_positions.append(chosen_tf.origin)
+		placed_entity_positions.append(chosen_tf.origin)
+
+	# 2. Place Shooters/Runners in shuffled order using Farthest-Point Sampling + Cover Bonus!
+	var shooter_ids: Array[int] = []
+	for pid_v in peer_ids:
+		var pid: int = int(pid_v)
+		if not entity_ids.has(pid):
+			shooter_ids.append(pid)
+	shooter_ids.shuffle()
+
+	for sid in shooter_ids:
+		var best_tf: Transform3D = spawn_shooter_a.global_transform
+		var best_score := -9999.0
+		for tf in candidates:
+			var p := tf.origin
+			var min_all := INF
+			for pp in placed_positions:
+				min_all = minf(min_all, p.distance_to(pp))
+			if min_all == INF:
+				min_all = 30.0
+			var min_ent := INF
+			for ep in placed_entity_positions:
+				min_ent = minf(min_ent, p.distance_to(ep))
+			if min_ent == INF:
+				min_ent = 30.0
+
+			# Primary objective: maximize minimum distance to ANY already-placed player (nobody spawns next to anyone!)
+			var score := minf(min_all, min_ent * 0.95)
+			# Bonus when walls block immediate spawn-to-spawn LOS with other players
+			if space != null and not placed_positions.is_empty():
+				var blocked_count := 0
+				var p_eye := p + Vector3(0.0, 1.45, 0.0)
+				for pp in placed_positions:
+					var pp_eye := pp + Vector3(0.0, 1.45, 0.0)
+					if not space.intersect_ray(PhysicsRayQueryParameters3D.create(p_eye, pp_eye, 1)).is_empty():
+						blocked_count += 1
+				score += (float(blocked_count) / float(placed_positions.size())) * 4.5
+			score += randf_range(0.0, 0.65)
+			if score > best_score:
+				best_score = score
+				best_tf = tf
+
+		spawns_dict[sid] = best_tf
+		placed_positions.append(best_tf.origin)
+
+	return spawns_dict
 
 
 func _host_start_next_round() -> void:
@@ -386,7 +550,14 @@ func _host_start_next_round() -> void:
 		_last_tag_map_id = picked
 		GameState.selected_map_id = picked
 
+	var map_changed := (_loaded_map_id != GameState.selected_map_id) or _map_data.is_empty()
 	_ensure_map_loaded(GameState.selected_map_id)
+	if map_changed:
+		# Wait 1 physics frame so freshly built floor & wall StaticBody3D colliders are active for spawn probing!
+		await get_tree().physics_frame
+		if not is_instance_valid(self) or not NetworkManager.is_host():
+			return
+
 	GameState.current_round += 1
 	GameState.is_last_shooter_alert = false
 	_last_shooter_killed_by_shooter = false
@@ -432,26 +603,13 @@ func _host_start_next_round() -> void:
 			_entity_tag_cd_map[eid] = 0.0
 
 	var roles_dict: Dictionary = {}
-	var spawns_dict: Dictionary = {}
-	var shooter_spawns: Array[Transform3D] = [spawn_shooter_a.global_transform, spawn_shooter_b.global_transform]
-	if randi() % 2 == 0:
-		shooter_spawns.reverse()
-	var shooter_idx: int = 0
-	var entity_idx: int = 0
-
 	for pid_var in peer_ids:
 		var pid: int = int(pid_var)
 		var r: int = GameState.Role.ENTITY if _entity_peer_ids.has(pid) else GameState.Role.SHOOTER
 		roles_dict[pid] = r
 		NetworkManager.players[pid]["role"] = r
-		if r == GameState.Role.ENTITY:
-			spawns_dict[pid] = _offset_spawn_transform(spawn_entity.global_transform, entity_idx)
-			entity_idx += 1
-		else:
-			var base_s: Transform3D = shooter_spawns[shooter_idx % shooter_spawns.size()]
-			var sub_slot: int = shooter_idx / shooter_spawns.size()
-			spawns_dict[pid] = _offset_spawn_transform(base_s, sub_slot)
-			shooter_idx += 1
+
+	var spawns_dict: Dictionary = _compute_separated_spawns(peer_ids, _entity_peer_ids)
 
 	var scores_dict: Dictionary = _collect_scores_dict()
 	var bot_roster: Dictionary = _collect_bot_roster()
