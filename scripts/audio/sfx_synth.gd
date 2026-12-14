@@ -99,6 +99,8 @@ static func get_sound(sound_name: String) -> AudioStream:
 			stream = _gen_knife_slash()
 		"knife_draw":
 			stream = _gen_knife_draw()
+		"death_thud":
+			stream = _gen_death_thud()
 		"ping_chime":
 			stream = _gen_ping_chime()
 		"footstep_stone":
@@ -644,4 +646,20 @@ static func _gen_footstep(surface_kind: int) -> AudioStreamWAV:
 		var thud := sin(TAU * body_f * t) * exp(-t * 48.0) * (0.45 if surface_kind != 2 else 0.35)
 		var clank := sin(TAU * 980.0 * t) * exp(-t * 55.0) * (0.28 if surface_kind == 2 else 0.0)
 		samples[i] = (lp * 1.15 + thud + clank) * env * 0.72
+	return _make_wav(samples)
+
+
+static func _gen_death_thud() -> AudioStreamWAV:
+	# Clean, non-jumpscare low-pass cinematic elimination thud + subtle downward chime
+	var dur := 0.42
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 6.5) * (1.0 - exp(-t * 90.0))
+		var freq := 135.0 * exp(-t * 5.2) + 42.0
+		var sub := sin(TAU * freq * t) * 0.65
+		var chime := sin(TAU * (320.0 - 110.0 * t) * t) * exp(-t * 11.0) * 0.22
+		samples[i] = (sub + chime) * env
 	return _make_wav(samples)

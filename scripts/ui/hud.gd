@@ -127,6 +127,9 @@ var _banner_sub: Label
 var _banner_timer: float = 0.0
 
 var _hp_lbl: Label
+var _bl_panel: PanelContainer
+var _ab_panel: PanelContainer
+var _br_panel: PanelContainer
 var _speed_lbl: Label
 var _speed_bar: ProgressBar
 var _speed_bar_fill: StyleBoxFlat
@@ -139,8 +142,29 @@ var _freeze_pill_lbl: Label
 var _mode_obj_panel: PanelContainer
 var _mode_obj_lbl: Label
 var _mode_obj_bar: ProgressBar
+
+# Upgraded Spectator Console & Death Notice Card (v2.0.1)
+var _spectate_root: VBoxContainer
+var _spectate_roster_row: HBoxContainer
 var _spectate_panel: PanelContainer
-var _spectate_lbl: Label
+var _spectate_name_lbl: Label
+var _spectate_role_lbl: Label
+var _spectate_cam_lbl: Label
+var _spectate_hp_lbl: Label
+var _spectate_hp_bar: ProgressBar
+var _spectate_hp_fill: StyleBoxFlat
+var _spectate_meta_lbl: Label
+var _spectate_hint_lbl: Label
+var _last_spectate_sig: String = ""
+var _last_roster_sig: String = ""
+
+var _death_flash_rect: ColorRect
+var _death_notice_panel: PanelContainer
+var _death_notice_title: Label
+var _death_notice_method: Label
+var _death_notice_sub: Label
+var _death_notice_timer: float = 0.0
+
 var _status_tint_rect: ColorRect
 var _hit_text_lbl: Label
 var _hit_text_timer: float = 0.0
@@ -407,15 +431,15 @@ func _build_hud() -> void:
 	banner_vbox.add_child(_banner_sub)
 
 	# 6. Bottom Left: HP + CS2 Bhop Speedometer
-	var bl_panel := UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
-	bl_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	bl_panel.position = Vector2(20, -118)
-	bl_panel.custom_minimum_size = Vector2(270, 98)
-	add_child(bl_panel)
+	_bl_panel = UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
+	_bl_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_bl_panel.position = Vector2(20, -118)
+	_bl_panel.custom_minimum_size = Vector2(270, 98)
+	add_child(_bl_panel)
 
 	var bl_vbox := VBoxContainer.new()
 	bl_vbox.add_theme_constant_override("separation", 6)
-	bl_panel.add_child(bl_vbox)
+	_bl_panel.add_child(bl_vbox)
 
 	_hp_lbl = Label.new()
 	_hp_lbl.text = "HP  100"
@@ -443,15 +467,15 @@ func _build_hud() -> void:
 	bl_vbox.add_child(_speed_bar)
 
 	# 7. Bottom Right: Ability Cooldown Pill + Ammo / Role Status
-	var ab_panel := UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
-	ab_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	ab_panel.position = Vector2(-280, -148)
-	ab_panel.custom_minimum_size = Vector2(260, 52)
-	add_child(ab_panel)
+	_ab_panel = UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
+	_ab_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_ab_panel.position = Vector2(-280, -148)
+	_ab_panel.custom_minimum_size = Vector2(260, 52)
+	add_child(_ab_panel)
 
 	var ab_vbox := VBoxContainer.new()
 	ab_vbox.add_theme_constant_override("separation", 5)
-	ab_panel.add_child(ab_vbox)
+	_ab_panel.add_child(ab_vbox)
 
 	_ability_lbl = Label.new()
 	_ability_lbl.text = "[E] HABILIDAD — LISTA"
@@ -514,30 +538,161 @@ func _build_hud() -> void:
 	_mode_obj_bar.visible = false
 	mo_v.add_child(_mode_obj_bar)
 
-	# Spectator Banner (Bottom Center when dead)
-	_spectate_panel = UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
-	_spectate_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_spectate_panel.position = Vector2(-230, -86)
-	_spectate_panel.custom_minimum_size = Vector2(460, 48)
-	_spectate_panel.visible = false
-	add_child(_spectate_panel)
+	# Death Impact Soft Crimson Flash & Clear Kill Notice Card
+	_death_flash_rect = ColorRect.new()
+	_death_flash_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_death_flash_rect.color = Color(0.85, 0.06, 0.12, 0.0)
+	_death_flash_rect.visible = false
+	_death_flash_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_death_flash_rect)
 
-	_spectate_lbl = Label.new()
-	_spectate_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_spectate_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_spectate_lbl.add_theme_font_size_override("font_size", 14)
-	_spectate_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
-	_spectate_panel.add_child(_spectate_lbl)
+	_death_notice_panel = UiTheme.make_glass_card(UiTheme.COL_CRIMSON, 3, 24, 14)
+	_death_notice_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_death_notice_panel.position = Vector2(-290, 140)
+	_death_notice_panel.custom_minimum_size = Vector2(580, 108)
+	_death_notice_panel.visible = false
+	_death_notice_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_death_notice_panel)
 
-	var br_panel := UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
-	br_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	br_panel.position = Vector2(-280, -88)
-	br_panel.custom_minimum_size = Vector2(260, 68)
-	add_child(br_panel)
+	var dn_v := VBoxContainer.new()
+	dn_v.alignment = BoxContainer.ALIGNMENT_CENTER
+	dn_v.add_theme_constant_override("separation", 5)
+	_death_notice_panel.add_child(dn_v)
+
+	_death_notice_title = Label.new()
+	_death_notice_title.text = "☠ TE HA ELIMINADO JUGADOR"
+	_death_notice_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_notice_title.add_theme_font_size_override("font_size", 24)
+	_death_notice_title.add_theme_color_override("font_color", Color(1.0, 0.30, 0.34))
+	dn_v.add_child(_death_notice_title)
+
+	_death_notice_method = Label.new()
+	_death_notice_method.text = "🎯 HEADSHOT · USP-S"
+	_death_notice_method.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_notice_method.add_theme_font_size_override("font_size", 15)
+	_death_notice_method.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	dn_v.add_child(_death_notice_method)
+
+	_death_notice_sub = Label.new()
+	_death_notice_sub.text = "Pasando a modo espectador · Pulsa Click para continuar"
+	_death_notice_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_death_notice_sub.add_theme_font_size_override("font_size", 12)
+	_death_notice_sub.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	dn_v.add_child(_death_notice_sub)
+
+	# Upgraded CS2/Valorant Spectator Console (Bottom Center when dead)
+	_spectate_root = VBoxContainer.new()
+	_spectate_root.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_spectate_root.position = Vector2(-300, -172)
+	_spectate_root.custom_minimum_size = Vector2(600, 154)
+	_spectate_root.alignment = BoxContainer.ALIGNMENT_END
+	_spectate_root.add_theme_constant_override("separation", 7)
+	_spectate_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_spectate_root.visible = false
+	add_child(_spectate_root)
+
+	_spectate_roster_row = HBoxContainer.new()
+	_spectate_roster_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_spectate_roster_row.add_theme_constant_override("separation", 6)
+	_spectate_roster_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_spectate_root.add_child(_spectate_roster_row)
+
+	_spectate_panel = UiTheme.make_glass_card(UiTheme.COL_CYAN, 2, 18, 12)
+	_spectate_panel.custom_minimum_size = Vector2(600, 108)
+	_spectate_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_spectate_root.add_child(_spectate_panel)
+
+	var sp_v := VBoxContainer.new()
+	sp_v.add_theme_constant_override("separation", 7)
+	_spectate_panel.add_child(sp_v)
+
+	# Row 1: ESPECTEANDO + Player Name + Role Pill + Camera Mode Pill
+	var sp_top := HBoxContainer.new()
+	sp_top.add_theme_constant_override("separation", 10)
+	sp_v.add_child(sp_top)
+
+	var sp_eye := Label.new()
+	sp_eye.text = "👁 ESPECTEANDO"
+	sp_eye.add_theme_font_size_override("font_size", 11)
+	sp_eye.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	sp_top.add_child(sp_eye)
+
+	_spectate_name_lbl = Label.new()
+	_spectate_name_lbl.text = "Jugador"
+	_spectate_name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_spectate_name_lbl.add_theme_font_size_override("font_size", 19)
+	_spectate_name_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_MAIN)
+	sp_top.add_child(_spectate_name_lbl)
+
+	_spectate_role_lbl = Label.new()
+	_spectate_role_lbl.text = "🔫 PISTOLERO"
+	_spectate_role_lbl.add_theme_font_size_override("font_size", 12)
+	_spectate_role_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	sp_top.add_child(_spectate_role_lbl)
+
+	var cam_pill := PanelContainer.new()
+	cam_pill.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.06, 0.08, 0.13, 0.92), UiTheme.COL_AMBER.darkened(0.15), 6, 9, 3, 1))
+	sp_top.add_child(cam_pill)
+
+	_spectate_cam_lbl = Label.new()
+	_spectate_cam_lbl.text = "🎥 3ª PERSONA"
+	_spectate_cam_lbl.add_theme_font_size_override("font_size", 11)
+	_spectate_cam_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	cam_pill.add_child(_spectate_cam_lbl)
+
+	# Row 2: Live HP Bar + Speed + Skin/Status
+	var sp_mid := HBoxContainer.new()
+	sp_mid.add_theme_constant_override("separation", 12)
+	sp_v.add_child(sp_mid)
+
+	_spectate_hp_lbl = Label.new()
+	_spectate_hp_lbl.text = "HP 100"
+	_spectate_hp_lbl.custom_minimum_size = Vector2(96, 0)
+	_spectate_hp_lbl.add_theme_font_size_override("font_size", 13)
+	_spectate_hp_lbl.add_theme_color_override("font_color", Color(0.42, 0.98, 0.58))
+	sp_mid.add_child(_spectate_hp_lbl)
+
+	_spectate_hp_bar = ProgressBar.new()
+	_spectate_hp_bar.max_value = 100.0
+	_spectate_hp_bar.value = 100.0
+	_spectate_hp_bar.show_percentage = false
+	_spectate_hp_bar.custom_minimum_size = Vector2(180, 10)
+	_spectate_hp_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var shp_bg := StyleBoxFlat.new()
+	shp_bg.bg_color = Color(0.08, 0.10, 0.14, 0.95)
+	shp_bg.set_corner_radius_all(4)
+	_spectate_hp_fill = StyleBoxFlat.new()
+	_spectate_hp_fill.bg_color = Color(0.38, 0.96, 0.56)
+	_spectate_hp_fill.set_corner_radius_all(4)
+	_spectate_hp_bar.add_theme_stylebox_override("background", shp_bg)
+	_spectate_hp_bar.add_theme_stylebox_override("fill", _spectate_hp_fill)
+	sp_mid.add_child(_spectate_hp_bar)
+
+	_spectate_meta_lbl = Label.new()
+	_spectate_meta_lbl.text = "0 u/s · Darryl"
+	_spectate_meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_spectate_meta_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_spectate_meta_lbl.add_theme_font_size_override("font_size", 12)
+	_spectate_meta_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	sp_mid.add_child(_spectate_meta_lbl)
+
+	# Row 3: Crisp Control Keybind Bar
+	_spectate_hint_lbl = Label.new()
+	_spectate_hint_lbl.text = "[Click Izq / Der] Cambiar jugador   ·   [Espacio / R] 1ª / 3ª Persona   ·   [1-6] Elegir   ·   [Ratón] Girar"
+	_spectate_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_spectate_hint_lbl.add_theme_font_size_override("font_size", 11)
+	_spectate_hint_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN.lightened(0.18))
+	sp_v.add_child(_spectate_hint_lbl)
+
+	_br_panel = UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
+	_br_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_br_panel.position = Vector2(-280, -88)
+	_br_panel.custom_minimum_size = Vector2(260, 68)
+	add_child(_br_panel)
 
 	var br_v := VBoxContainer.new()
 	br_v.add_theme_constant_override("separation", 0)
-	br_panel.add_child(br_v)
+	_br_panel.add_child(br_v)
 
 	_weapon_tag_lbl = Label.new()
 	_weapon_tag_lbl.text = "USP-S  ·  [1/2] [F] [Z] [T] [V]"
@@ -1117,6 +1272,14 @@ func _process(delta: float) -> void:
 		if _hit_text_timer <= 0.0:
 			_hit_text_lbl.visible = false
 
+	if _death_notice_timer > 0.0:
+		_death_notice_timer -= delta
+		if _death_notice_timer <= 0.65 and _death_notice_panel != null:
+			_death_notice_panel.modulate.a = clampf(_death_notice_timer / 0.65, 0.0, 1.0)
+		if _death_notice_timer <= 0.0 and _death_notice_panel != null:
+			_death_notice_panel.visible = false
+			_death_notice_panel.modulate.a = 1.0
+
 	var show_tab := Input.is_action_pressed(&"scoreboard") and not _pause_backdrop.visible and not _chat_open and (_mvp_backdrop == null or not _mvp_backdrop.visible)
 	_scoreboard_panel.visible = show_tab
 	if show_tab and not _scoreboard_was_visible:
@@ -1158,6 +1321,17 @@ func update_player_state(data: Dictionary) -> void:
 	_crosshair.is_entity = is_entity
 	_crosshair.is_frozen = is_frozen
 	_crosshair.spread_rad = float(data.get("spread_rad", 0.004))
+
+	# Hide local player HP/Ammo/Ability boxes while dead so the Spectator Console stays ultra clean!
+	if _bl_panel != null:
+		_bl_panel.visible = is_alive
+	if _ab_panel != null:
+		_ab_panel.visible = is_alive
+	if _br_panel != null:
+		_br_panel.visible = is_alive
+	if is_alive and _death_notice_panel != null and _death_notice_panel.visible:
+		_death_notice_panel.visible = false
+		_death_notice_timer = 0.0
 
 	_frozen_overlay.visible = is_entity and is_frozen and is_alive
 	_frozen_lbl.visible = is_entity and is_frozen and is_alive
@@ -1278,15 +1452,76 @@ func update_player_state(data: Dictionary) -> void:
 			_ability_bar.value = clampf(1.0 - (ab_cd / ab_max), 0.0, 1.0)
 			_ability_bar_fill.bg_color = UiTheme.COL_AMBER
 
-	# Spectator banner when dead
+	# Upgraded Spectator Console (when dead & past brief death cam)
 	var spec_name: String = str(data.get("spectating_name", ""))
-	if spec_name != _last_spectate_name:
-		_last_spectate_name = spec_name
-		if not spec_name.is_empty():
-			_spectate_panel.visible = true
-			_spectate_lbl.text = "👁 ESPECTEANDO A: %s  ·  Click / Espacio cambiar" % spec_name
-		else:
-			_spectate_panel.visible = false
+	var in_death_cam: bool = bool(data.get("spectating_death_cam", false))
+	if not is_alive and not in_death_cam and not spec_name.is_empty():
+		_spectate_root.visible = true
+		var s_role: int = int(data.get("spectating_role", 0))
+		var s_hp: int = int(data.get("spectating_hp", 100))
+		var s_spd: int = int(data.get("spectating_speed_u", 0))
+		var s_skin: String = str(data.get("spectating_skin_name", ""))
+		var s_bot: bool = bool(data.get("spectating_is_bot", false))
+		var s_frz: bool = bool(data.get("spectating_frozen", false))
+		var s_down: bool = bool(data.get("spectating_downed", false))
+		var s_fp: bool = bool(data.get("spectating_first_person", false))
+		var sig := "%s|%d|%d|%d|%s|%s|%s|%s|%s" % [spec_name, s_role, s_hp, s_spd / 5, s_skin, str(s_bot), str(s_frz), str(s_down), str(s_fp)]
+		if sig != _last_spectate_sig:
+			_last_spectate_sig = sig
+			_spectate_name_lbl.text = spec_name + ("  [BOT]" if s_bot else "")
+			var is_s_ent := (s_role == GameState.Role.ENTITY)
+			var accent := UiTheme.COL_CRIMSON if is_s_ent else UiTheme.COL_CYAN
+			_spectate_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.036, 0.044, 0.068, 0.90), accent, 10, 18, 11, 2))
+			if is_s_ent:
+				_spectate_role_lbl.text = "👁 EL ENTE" + (" · ❄ CONGELADO" if s_frz else "")
+				_spectate_role_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.22))
+				_spectate_hp_lbl.text = "∞ INMORTAL"
+				_spectate_hp_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.22))
+				_spectate_hp_bar.value = 100.0
+				_spectate_hp_fill.bg_color = UiTheme.COL_CRIMSON
+			else:
+				var r_txt := "🏃 CORREDOR" if (is_tag or m == GameState.GameMode.COOP_BEACONS) else "🔫 PISTOLERO"
+				_spectate_role_lbl.text = r_txt + (" · 🆘 DERRIBADO" if s_down else "")
+				_spectate_role_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER if s_down else UiTheme.COL_CYAN)
+				_spectate_hp_lbl.text = "HP %d / 100" % s_hp
+				var hp_col := Color(0.42, 0.98, 0.58) if s_hp > 45 else (UiTheme.COL_AMBER if s_hp > 20 else UiTheme.COL_CRIMSON.lightened(0.1))
+				_spectate_hp_lbl.add_theme_color_override("font_color", hp_col)
+				_spectate_hp_bar.value = float(s_hp)
+				_spectate_hp_fill.bg_color = hp_col
+			_spectate_cam_lbl.text = "🎥 1ª PERSONA (POV)" if s_fp else "🎥 3ª PERSONA"
+			_spectate_meta_lbl.text = "%d u/s  ·  %s" % [s_spd, s_skin]
+			_spectate_hint_lbl.text = "[Click Izq/Der] Cambiar   ·   [Espacio / R] %s   ·   [1-6] Elegir" % ("Cambiar a 3ª Persona" if s_fp else "Cambiar a 1ª Persona   ·   [Ratón] Girar")
+
+		var roster: Array = data.get("spectate_roster", [])
+		var r_sig := ""
+		for entry_v in roster:
+			var e: Dictionary = entry_v
+			r_sig += "%d:%d:%s|" % [int(e.get("id", 0)), int(e.get("hp", 0)) / 10, str(e.get("selected", false))]
+		if r_sig != _last_roster_sig:
+			_last_roster_sig = r_sig
+			for ch in _spectate_roster_row.get_children():
+				_spectate_roster_row.remove_child(ch)
+				ch.queue_free()
+			for idx in range(roster.size()):
+				var e: Dictionary = roster[idx]
+				var sel := bool(e.get("selected", false))
+				var is_e := int(e.get("role", 0)) == GameState.Role.ENTITY
+				var pill := PanelContainer.new()
+				var b_col := UiTheme.COL_AMBER if sel else (UiTheme.COL_CRIMSON_DIM if is_e else Color(0.20, 0.28, 0.40, 0.8))
+				var bg_c := Color(0.11, 0.13, 0.18, 0.94) if sel else Color(0.035, 0.045, 0.070, 0.80)
+				pill.add_theme_stylebox_override("panel", UiTheme.make_panel_style(bg_c, b_col, 6, 9, 4, 2 if sel else 1))
+				var pl := Label.new()
+				var stat_s := "👁" if is_e else ("%d HP" % int(e.get("hp", 100)))
+				pl.text = "[%d] %s · %s" % [idx + 1, str(e.get("name", "Jugador")), stat_s]
+				pl.add_theme_font_size_override("font_size", 11)
+				pl.add_theme_color_override("font_color", UiTheme.COL_AMBER if sel else (UiTheme.COL_CRIMSON.lightened(0.25) if is_e else UiTheme.COL_TEXT_SUB))
+				pill.add_child(pl)
+				_spectate_roster_row.add_child(pill)
+	else:
+		if _spectate_root != null:
+			_spectate_root.visible = false
+		_last_spectate_sig = ""
+		_last_roster_sig = ""
 
 	# Gaze Mode Feedback Pill (2s Freeze / 2s Immunity OR Fácil -100 u/s slow)
 	var is_gaze_slowed: bool = bool(data.get("is_gaze_slowed", false))
@@ -1364,8 +1599,20 @@ func reset_hud_overlays() -> void:
 		_freeze_pill.visible = false
 	if _mode_obj_panel != null:
 		_mode_obj_panel.visible = false
-	if _spectate_panel != null:
-		_spectate_panel.visible = false
+	if _spectate_root != null:
+		_spectate_root.visible = false
+	if _death_notice_panel != null:
+		_death_notice_panel.visible = false
+		_death_notice_panel.modulate.a = 1.0
+	if _death_flash_rect != null:
+		_death_flash_rect.visible = false
+	_death_notice_timer = 0.0
+	if _bl_panel != null:
+		_bl_panel.visible = true
+	if _ab_panel != null:
+		_ab_panel.visible = true
+	if _br_panel != null:
+		_br_panel.visible = true
 	if _status_tint_rect != null:
 		_status_tint_rect.visible = false
 	if _banner_panel != null:
@@ -1384,6 +1631,40 @@ func reset_hud_overlays() -> void:
 	_last_ability_key = ""
 	_last_freeze_pill_key = ""
 	_last_spectate_name = ""
+	_last_spectate_sig = ""
+	_last_roster_sig = ""
+
+
+func show_death_notice(killer_name: String, killer_role: int, weapon_label: String, is_headshot: bool, is_melee: bool) -> void:
+	if _death_notice_panel == null:
+		return
+	if _banner_panel != null and GameState.current_phase == GameState.MatchPhase.LIVE:
+		_banner_panel.visible = false
+		_banner_timer = 0.0
+	var is_tag := GameState.is_tag_rules_mode()
+	var verb := "TE HA PILLADO" if (is_melee and is_tag) else "TE HA ELIMINADO"
+	_death_notice_title.text = "☠ %s %s" % [verb, killer_name.to_upper()]
+	if is_melee or killer_role == GameState.Role.ENTITY:
+		_death_notice_method.text = "👁 EL ENTE  ·  %s" % weapon_label
+		_death_notice_method.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.25))
+	elif is_headshot:
+		_death_notice_method.text = "🎯 HEADSHOT  ·  %s" % weapon_label
+		_death_notice_method.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	else:
+		_death_notice_method.text = "🔫 DISPARO LETAL  ·  %s" % weapon_label
+		_death_notice_method.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	_death_notice_sub.text = "Pasando a modo espectador · Pulsa [Click] o [1-6] para elegir cámara"
+	_death_notice_panel.modulate.a = 1.0
+	_death_notice_panel.visible = true
+	_death_notice_timer = 3.8
+
+	# Smooth non-jumpscare crimson edge flash so death is unmistakable!
+	if _death_flash_rect != null:
+		_death_flash_rect.color = Color(0.85, 0.06, 0.12, 0.36)
+		_death_flash_rect.visible = true
+		var tw := _death_flash_rect.create_tween()
+		tw.tween_property(_death_flash_rect, "color:a", 0.0, 0.55)
+		tw.tween_callback(func() -> void: _death_flash_rect.visible = false)
 
 
 func show_banner(title: String, subtitle: String, color: Color) -> void:

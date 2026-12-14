@@ -4,6 +4,7 @@ extends Node3D
 signal hud_message(title: String, subtitle: String, color: Color)
 signal killfeed_event(text: String, color: Color)
 signal hit_feedback(hit_type: String, damage: int, hit_world_pos: Vector3)
+signal local_player_killed(killer_name: String, killer_role: int, weapon_label: String, is_headshot: bool, is_melee: bool)
 signal match_state_changed
 signal match_ended_stats(winner_peer_id: int, winner_name: String, scores_dict: Dictionary, stats_dict: Dictionary, target_goal: int)
 
@@ -1382,12 +1383,14 @@ func _host_handle_player_death(victim_id: int, killer_id: int, is_headshot: bool
 @rpc("authority", "call_local", "reliable")
 func _rpc_on_player_killed(victim_id: int, killer_id: int, is_headshot: bool, is_melee: bool) -> void:
 	var victim_pos := Vector3.ZERO
+	var victim_node: PlayerController = null
 	if spawned_players.has(victim_id):
-		var v := spawned_players[victim_id] as PlayerController
-		victim_pos = v.global_position + Vector3(0.0, 1.2, 0.0)
-		v.set_dead_state()
+		victim_node = spawned_players[victim_id] as PlayerController
+		victim_pos = victim_node.global_position + Vector3(0.0, 1.2, 0.0)
+		victim_node.set_dead_state()
 
 	var killer_name: String = str(NetworkManager.players.get(killer_id, {}).get("name", "???"))
+	var killer_role: int = int(NetworkManager.players.get(killer_id, {}).get("role", GameState.Role.ENTITY if is_melee else GameState.Role.SHOOTER))
 	var victim_name: String = str(NetworkManager.players.get(victim_id, {}).get("name", "???"))
 	var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
 
@@ -1395,6 +1398,14 @@ func _rpc_on_player_killed(victim_id: int, killer_id: int, is_headshot: bool, is
 		var lp := get_local_player()
 		if lp != null:
 			lp.play_kill_sfx()
+
+	if victim_id == local_id:
+		if victim_node != null:
+			victim_node.begin_death_cam(killer_id)
+			victim_node.play_local_sfx("death_thud", -1.5)
+		GameState.rumble_gamepad(0.80, 0.65, 0.22)
+		var wep_lbl := "CUERPO A CUERPO" if is_melee else ("UNA BALA" if GameState.game_mode == GameState.GameMode.ONE_BULLET else str(GameState.get_weapon_def()["name"]).to_upper())
+		local_player_killed.emit(killer_name, killer_role, wep_lbl, is_headshot, is_melee)
 
 	if is_melee:
 		var verb := "PILLÓ A" if GameState.is_tag_rules_mode() else "[CUERPO A CUERPO]"

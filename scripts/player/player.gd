@@ -126,6 +126,13 @@ var _pos_history: Array[Vector3] = []
 var _pos_history_accum: float = 0.0
 var _spectate_target_id: int = 0
 var _spectate_name: String = ""
+var _spectate_first_person: bool = false
+var _spec_orbit_yaw: float = 0.0
+var _spec_orbit_pitch: float = 0.16
+var _death_cam_timer: float = 0.0
+var _death_cam_killer_id: int = 0
+var _death_cam_pos: Vector3 = Vector3.ZERO
+var _pov_hidden_target: PlayerController = null
 var _view_pitch: float = 0.0
 var _view_yaw: float = 0.0
 var _claws_kick: float = 0.0
@@ -306,6 +313,11 @@ func configure_for_round(
 	_footstep_accum = 0.0
 	_ping_cooldown = 0.0
 	_swap_lock_timer = 0.0
+	_death_cam_timer = 0.0
+	_death_cam_killer_id = 0
+	_spec_orbit_yaw = 0.0
+	_spec_orbit_pitch = 0.16
+	_restore_pov_hidden_target()
 	_frozen_saved_velocity = Vector3.ZERO
 	_frozen_saved_air_hspeed = 0.0
 	_unfreeze_friction_grace = 0.0
@@ -695,28 +707,92 @@ func _is_local_authority() -> bool:
 	return multiplayer != null and multiplayer.has_multiplayer_peer() and is_multiplayer_authority()
 
 
+func _exit_tree() -> void:
+	_restore_pov_hidden_target()
+
+
+func _restore_pov_hidden_target() -> void:
+	if _pov_hidden_target != null and is_instance_valid(_pov_hidden_target):
+		if _pov_hidden_target.is_alive:
+			_pov_hidden_target.visuals_root.visible = true
+			_pov_hidden_target.name_label.visible = true
+	_pov_hidden_target = null
+
+
+func begin_death_cam(killer_id: int) -> void:
+	_death_cam_timer = 1.15
+	_death_cam_killer_id = killer_id
+	_death_cam_pos = global_position + Vector3(0.0, 0.55, 0.0)
+	_spec_orbit_yaw = 0.0
+	_spec_orbit_pitch = 0.16
+	_restore_pov_hidden_target()
+	# Start spectating the killer once the brief death cam finishes (if alive)
+	if killer_id != 0 and killer_id != peer_id:
+		_spectate_target_id = killer_id
+
+
+func select_spectate_by_index(slot_idx: int) -> void:
+	var alive_ids := _get_alive_spectate_ids()
+	if slot_idx >= 0 and slot_idx < alive_ids.size():
+		_death_cam_timer = 0.0
+		_restore_pov_hidden_target()
+		_spectate_target_id = alive_ids[slot_idx]
+		_spec_orbit_yaw = 0.0
+
+
+func toggle_spectate_camera_mode() -> void:
+	_death_cam_timer = 0.0
+	_spectate_first_person = not _spectate_first_person
+	_restore_pov_hidden_target()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not _is_local_authority():
 		return
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		return
 
-	# While dead, clicking Left/Right mouse or pressing Jump / LB / RB cycles spectated alive players!
+	# Rich CS2/Valorant Spectator Controls while dead:
+	# - Click Izq / -> / RB: next player  |  Click Der / <- / LB: previous player
+	# - Space / R / Y (gamepad): toggle 1st Person (POV) / 3rd Person Orbital
+	# - Mouse motion (3rd person): orbit camera smoothly around watched player
+	# - Keys 1..6: jump directly to alive player #1..#6
 	if not is_alive:
-		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+		if event is InputEventMouseMotion and not _spectate_first_person and _death_cam_timer <= 0.0:
+			var mm := event as InputEventMouseMotion
+			_spec_orbit_yaw -= mm.relative.x * GameState.mouse_sensitivity * 1.15
+			_spec_orbit_pitch = clampf(_spec_orbit_pitch + mm.relative.y * GameState.mouse_sensitivity * 0.9, -0.35, 0.85)
+		elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 			var mb := (event as InputEventMouseButton).button_index
+			if _death_cam_timer > 0.0:
+				_death_cam_timer = 0.0
+				return
 			if mb == MOUSE_BUTTON_LEFT:
 				_cycle_spectate_target(1)
 			elif mb == MOUSE_BUTTON_RIGHT:
 				_cycle_spectate_target(-1)
+		elif event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+			var kc := (event as InputEventKey).keycode
+			if kc >= KEY_1 and kc <= KEY_6:
+				select_spectate_by_index(kc - KEY_1)
+			elif kc == KEY_RIGHT or kc == KEY_D:
+				_death_cam_timer = 0.0
+				_cycle_spectate_target(1)
+			elif kc == KEY_LEFT or kc == KEY_A:
+				_death_cam_timer = 0.0
+				_cycle_spectate_target(-1)
+			elif kc == KEY_SPACE or kc == KEY_R:
+				toggle_spectate_camera_mode()
 		elif event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed:
 			var jb := (event as InputEventJoypadButton).button_index
-			if jb == JOY_BUTTON_RIGHT_SHOULDER or jb == JOY_BUTTON_A:
+			if jb == JOY_BUTTON_RIGHT_SHOULDER:
+				_death_cam_timer = 0.0
 				_cycle_spectate_target(1)
 			elif jb == JOY_BUTTON_LEFT_SHOULDER:
+				_death_cam_timer = 0.0
 				_cycle_spectate_target(-1)
-		elif event.is_action_pressed(&"jump"):
-			_cycle_spectate_target(1)
+			elif jb == JOY_BUTTON_Y or jb == JOY_BUTTON_A:
+				toggle_spectate_camera_mode()
 		return
 
 	if event is InputEventMouseMotion:
@@ -802,6 +878,7 @@ func _get_alive_spectate_ids() -> Array[int]:
 
 
 func _cycle_spectate_target(step: int) -> void:
+	_restore_pov_hidden_target()
 	var alive_ids := _get_alive_spectate_ids()
 	if alive_ids.is_empty():
 		_spectate_target_id = 0
@@ -813,19 +890,39 @@ func _cycle_spectate_target(step: int) -> void:
 	else:
 		idx = posmod(idx + step, alive_ids.size())
 	_spectate_target_id = alive_ids[idx]
+	_spec_orbit_yaw = 0.0
 
 
 func _update_spectator_camera(delta: float) -> void:
+	# Brief 1.15s Death Cam: drops smoothly toward the floor and looks toward your killer!
+	if _death_cam_timer > 0.0:
+		_death_cam_timer = maxf(0.0, _death_cam_timer - delta)
+		_restore_pov_hidden_target()
+		camera.cull_mask = 1
+		head_pivot.global_position = head_pivot.global_position.lerp(_death_cam_pos, minf(delta * 8.0, 1.0))
+		var sp_dc: Dictionary = match_controller.get("spawned_players") if match_controller != null else {}
+		var killer_node := sp_dc.get(_death_cam_killer_id, null) as PlayerController
+		if killer_node != null and is_instance_valid(killer_node):
+			var k_pt := killer_node.global_position + Vector3(0.0, 1.35, 0.0)
+			if head_pivot.global_position.distance_squared_to(k_pt) > 0.05:
+				head_pivot.look_at(k_pt, Vector3.UP)
+		head_pivot.rotation.z = lerpf(head_pivot.rotation.z, deg_to_rad(16.0), minf(delta * 8.0, 1.0))
+		return
+
 	var alive_ids := _get_alive_spectate_ids()
 	if alive_ids.is_empty():
+		_restore_pov_hidden_target()
 		_spectate_target_id = 0
 		_spectate_name = ""
 		return
 	if not alive_ids.has(_spectate_target_id):
+		_restore_pov_hidden_target()
 		_spectate_target_id = alive_ids[0]
+		_spec_orbit_yaw = 0.0
 	var sp: Dictionary = match_controller.get("spawned_players")
 	var target := sp.get(_spectate_target_id, null) as PlayerController
 	if target == null or not is_instance_valid(target):
+		_restore_pov_hidden_target()
 		_spectate_name = ""
 		return
 
@@ -833,10 +930,30 @@ func _update_spectator_camera(delta: float) -> void:
 	# Show X-Ray silhouettes when spectating the Entity!
 	camera.cull_mask = (1 | 2) if (target.role == GameState.Role.ENTITY) else 1
 
-	var look_b := Basis.from_euler(Vector3(clampf(target._view_pitch, -0.65, 0.55), target._view_yaw, 0.0))
-	var anchor := target.global_position + Vector3(0.0, 1.55, 0.0)
-	var desired_cam := anchor + look_b.z * 3.2 + Vector3(0.0, 0.45, 0.0)
-	# Wall-collision pullback so spectator camera never clips inside geometry!
+	if _spectate_first_person:
+		# 1st-Person POV Spectator: attach smoothly to target's eyes & hide their local body mesh so nothing clips!
+		if _pov_hidden_target != target:
+			_restore_pov_hidden_target()
+			_pov_hidden_target = target
+			target.visuals_root.visible = false
+			target.name_label.visible = false
+		var eye_h := CROUCH_EYE_Y if (target.is_crouched or target.is_downed) else STAND_EYE_Y
+		var eye_pos := target.global_position + Vector3(0.0, eye_h, 0.0)
+		head_pivot.global_position = head_pivot.global_position.lerp(eye_pos, minf(delta * 26.0, 1.0))
+		head_pivot.rotation = Vector3(
+			lerpf(head_pivot.rotation.x, target._view_pitch, minf(delta * 22.0, 1.0)),
+			lerp_angle(head_pivot.rotation.y, target._view_yaw, minf(delta * 22.0, 1.0)),
+			lerpf(head_pivot.rotation.z, 0.0, minf(delta * 16.0, 1.0))
+		)
+		return
+
+	# 3rd-Person Orbital Spectator (mouse orbits around player smoothly with wall pullback!)
+	_restore_pov_hidden_target()
+	var orbit_yaw := target._view_yaw + _spec_orbit_yaw
+	var orbit_pitch := clampf(_spec_orbit_pitch, -0.35, 0.85)
+	var orbit_b := Basis.from_euler(Vector3(-orbit_pitch, orbit_yaw, 0.0))
+	var anchor := target.global_position + Vector3(0.0, 1.52, 0.0)
+	var desired_cam := anchor + orbit_b.z * 3.35 + Vector3(0.0, 0.35, 0.0)
 	var space := get_world_3d().direct_space_state
 	if space != null:
 		var q := PhysicsRayQueryParameters3D.create(anchor, desired_cam, 1)
@@ -846,8 +963,8 @@ func _update_spectator_camera(delta: float) -> void:
 			var hn: Vector3 = hit["normal"]
 			desired_cam = hp + hn * 0.28
 
-	head_pivot.global_position = head_pivot.global_position.lerp(desired_cam, minf(delta * 14.0, 1.0))
-	var look_at_pt := anchor - look_b.z * 8.0
+	head_pivot.global_position = head_pivot.global_position.lerp(desired_cam, minf(delta * 15.0, 1.0))
+	var look_at_pt := anchor - Basis.from_euler(Vector3(0.0, orbit_yaw, 0.0)).z * 3.0
 	if head_pivot.global_position.distance_squared_to(look_at_pt) > 0.04:
 		head_pivot.look_at(look_at_pt, Vector3.UP)
 
@@ -1931,6 +2048,38 @@ func _emit_hud_state() -> void:
 	_hud_state_dict["tag_freeze_rem"] = GameState.tag_freeze_remaining
 	_hud_state_dict["tag_freeze_cd"] = GameState.tag_freeze_cooldown
 	_hud_state_dict["spectating_name"] = _spectate_name if not is_alive else ""
+	_hud_state_dict["spectating_death_cam"] = (not is_alive) and (_death_cam_timer > 0.0)
+	_hud_state_dict["spectating_first_person"] = _spectate_first_person
+	if not is_alive and match_controller != null:
+		var sp_map: Dictionary = match_controller.get("spawned_players")
+		var spec_t := sp_map.get(_spectate_target_id, null) as PlayerController if sp_map != null else null
+		if spec_t != null and is_instance_valid(spec_t):
+			_hud_state_dict["spectating_id"] = spec_t.peer_id
+			_hud_state_dict["spectating_role"] = spec_t.role
+			_hud_state_dict["spectating_hp"] = spec_t.health
+			var t_vel := spec_t._net_target_vel if not spec_t.is_ai_bot else spec_t.velocity
+			_hud_state_dict["spectating_speed_u"] = int(round(Vector2(t_vel.x, t_vel.z).length() * GameState.SPEED_DISPLAY_MULTIPLIER))
+			_hud_state_dict["spectating_is_bot"] = spec_t.is_ai_bot
+			_hud_state_dict["spectating_frozen"] = spec_t.is_frozen
+			_hud_state_dict["spectating_downed"] = spec_t.is_downed
+			var sk_d := CharacterCatalog.get_entity_skin(spec_t.entity_skin_id) if spec_t.role == GameState.Role.ENTITY else CharacterCatalog.get_shooter_skin(spec_t.shooter_skin_id)
+			_hud_state_dict["spectating_skin_name"] = str(sk_d.get("name", ""))
+		var roster: Array[Dictionary] = []
+		for aid in _get_alive_spectate_ids():
+			var ap := sp_map.get(aid, null) as PlayerController if sp_map != null else null
+			if ap != null and is_instance_valid(ap):
+				roster.append({
+					"id": aid,
+					"name": ap.display_name,
+					"role": ap.role,
+					"hp": ap.health,
+					"is_bot": ap.is_ai_bot,
+					"selected": (aid == _spectate_target_id),
+				})
+		_hud_state_dict["spectate_roster"] = roster
+	else:
+		_hud_state_dict["spectating_id"] = 0
+		_hud_state_dict["spectate_roster"] = []
 	local_hud_updated.emit(_hud_state_dict)
 
 

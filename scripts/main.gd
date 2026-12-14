@@ -128,6 +128,7 @@ func _on_match_start_requested() -> void:
 	_match_controller.hud_message.connect(hud.show_banner)
 	_match_controller.killfeed_event.connect(hud.push_killfeed)
 	_match_controller.hit_feedback.connect(hud.show_hit_feedback)
+	_match_controller.local_player_killed.connect(hud.show_death_notice)
 	_match_controller.match_ended_stats.connect(hud.show_match_end_summary)
 	_match_controller.match_state_changed.connect(_bind_local_player_hud)
 
