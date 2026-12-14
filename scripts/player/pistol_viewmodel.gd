@@ -59,8 +59,18 @@ var _b_src_to_dst: Basis = Basis.IDENTITY
 var _xforms_cached: bool = false
 
 var _usps_mesh: MeshInstance3D = null
+var _usps_root: Node3D = null
+var _shotgun_root: Node3D = null
+var _knife_root: Node3D = null
+var _knife_blade_pivot: Node3D = null
 var _usps_orig_mat: Material = null
 var _usps_printstream_mat: StandardMaterial3D = null
+var _deagle_chrome_mat: StandardMaterial3D = null
+var _active_weapon_id: int = 0
+var _holding_knife: bool = false
+var _inspect_timer: float = 0.0
+var _knife_slash_timer: float = 0.0
+var _knife_slash_side: float = 1.0
 var _usps_skel: Skeleton3D = null
 var _usps_slide_bone: int = -1
 var _usps_slide_rest_pos: Vector3 = Vector3.ZERO
@@ -160,6 +170,7 @@ func _setup_arms_and_usps() -> void:
 
 		var usps := USPS_SCENE.instantiate() as Node3D
 		usps.name = "RealCS2USPS"
+		_usps_root = usps
 		# Remove USPS.glb's own embedded AnimationPlayer so it never shadows Arms_Mak's AnimationPlayer
 		# or overrides our live mechanical v_weapon_slide/trigger/hammer/clip bone animations!
 		var usps_ap := usps.find_child("AnimationPlayer", true, false)
@@ -198,7 +209,13 @@ func _setup_arms_and_usps() -> void:
 				_usps_printstream_mat.metallic = 0.25
 				_usps_printstream_mat.clearcoat_enabled = true
 				_usps_printstream_mat.clearcoat = 0.85
+				_deagle_chrome_mat = (_usps_orig_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+				_deagle_chrome_mat.albedo_color = Color(1.65, 1.72, 1.85)
+				_deagle_chrome_mat.roughness = 0.16
+				_deagle_chrome_mat.metallic = 0.88
 			_apply_weapon_skin()
+
+		_build_shotgun_and_knife_attachments()
 
 	# 4. Wire sleeve shader onto Arms_Mak's arms mesh (discards old Makarov gloves when CS2 3D gloves are active)
 	var arms_mesh := _model_root.find_child("mesh", true, false) as MeshInstance3D
@@ -524,6 +541,9 @@ func _set_bone_global_transform_keep_scale(skel: Skeleton3D, bone_idx: int, targ
 func _apply_weapon_skin() -> void:
 	if _usps_mesh == null:
 		return
+	if _active_weapon_id == GameState.WeaponType.DEAGLE and _deagle_chrome_mat != null:
+		_usps_mesh.set_surface_override_material(0, _deagle_chrome_mat)
+		return
 	var gs := get_node_or_null("/root/GameState")
 	var use_ps: bool = (gs != null and bool(gs.get("weapon_printstream_skin")))
 	if use_ps and _usps_printstream_mat != null:
@@ -548,6 +568,165 @@ func _configure_viewmodel_meshes(node: Node) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for c in node.get_children():
 		_configure_viewmodel_meshes(c)
+
+
+func _build_shotgun_and_knife_attachments() -> void:
+	# Mounted in PistolViewmodel 1:1 meter space (aligned right inside the CS2 Sport Gloves!)
+	# 1. Tactical Twin-Barrel Sawed-Off Shotgun (Layer 3 viewmodel)
+	_shotgun_root = Node3D.new()
+	_shotgun_root.name = "TacticalShotgun"
+	_shotgun_root.position = Vector3(0.145, -0.145, -0.44)
+	_shotgun_root.visible = false
+	add_child(_shotgun_root)
+
+	var gun_metal := StandardMaterial3D.new()
+	gun_metal.albedo_color = Color(0.20, 0.22, 0.26)
+	gun_metal.metallic = 0.85
+	gun_metal.roughness = 0.28
+	var gun_wood := StandardMaterial3D.new()
+	gun_wood.albedo_color = Color(0.42, 0.22, 0.11)
+	gun_wood.roughness = 0.58
+
+	var recv := MeshInstance3D.new()
+	var rb := BoxMesh.new()
+	rb.size = Vector3(0.056, 0.072, 0.22)
+	recv.mesh = rb
+	recv.position = Vector3(0.0, 0.03, -0.05)
+	recv.material_override = gun_metal
+	_shotgun_root.add_child(recv)
+
+	for bx in [-0.017, 0.017]:
+		var barrel := MeshInstance3D.new()
+		var bc := CylinderMesh.new()
+		bc.top_radius = 0.014
+		bc.bottom_radius = 0.014
+		bc.height = 0.42
+		barrel.mesh = bc
+		barrel.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+		barrel.position = Vector3(bx, 0.050, -0.28)
+		barrel.material_override = gun_metal
+		_shotgun_root.add_child(barrel)
+
+	var sight := MeshInstance3D.new()
+	var sb := BoxMesh.new()
+	sb.size = Vector3(0.010, 0.014, 0.012)
+	sight.mesh = sb
+	sight.position = Vector3(0.0, 0.068, -0.47)
+	var sight_mat := StandardMaterial3D.new()
+	sight_mat.albedo_color = Color(1.0, 0.45, 0.15)
+	sight_mat.emission_enabled = true
+	sight_mat.emission = Color(1.0, 0.45, 0.15)
+	sight_mat.emission_energy_multiplier = 1.6
+	sight.material_override = sight_mat
+	_shotgun_root.add_child(sight)
+
+	var pump := MeshInstance3D.new()
+	var pb := BoxMesh.new()
+	pb.size = Vector3(0.060, 0.046, 0.18)
+	pump.mesh = pb
+	pump.position = Vector3(0.0, 0.012, -0.24)
+	pump.material_override = gun_wood
+	_shotgun_root.add_child(pump)
+
+	var grip := MeshInstance3D.new()
+	var gb := BoxMesh.new()
+	gb.size = Vector3(0.044, 0.11, 0.054)
+	grip.mesh = gb
+	grip.position = Vector3(0.0, -0.025, 0.05)
+	grip.rotation_degrees = Vector3(24.0, 0.0, 0.0)
+	grip.material_override = gun_wood
+	_shotgun_root.add_child(grip)
+
+	# 2. Sleek CS2-style Tactical Karambit Knife (with 360° finger-ring spin pivot for [F] Inspect!)
+	_knife_root = Node3D.new()
+	_knife_root.name = "TacticalKnife"
+	_knife_root.position = Vector3(0.140, -0.115, -0.43)
+	_knife_root.rotation_degrees = Vector3(10.0, -16.0, -14.0)
+	_knife_root.visible = false
+	add_child(_knife_root)
+
+	_knife_blade_pivot = Node3D.new()
+	_knife_blade_pivot.position = Vector3.ZERO
+	_knife_root.add_child(_knife_blade_pivot)
+
+	var handle_mat := StandardMaterial3D.new()
+	handle_mat.albedo_color = Color(0.10, 0.11, 0.15)
+	handle_mat.roughness = 0.42
+	handle_mat.metallic = 0.45
+	var blade_mat := StandardMaterial3D.new()
+	blade_mat.albedo_color = Color(0.18, 0.82, 1.0)
+	blade_mat.metallic = 0.88
+	blade_mat.roughness = 0.14
+	blade_mat.emission_enabled = true
+	blade_mat.emission = Color(0.16, 0.72, 1.0)
+	blade_mat.emission_energy_multiplier = 0.65
+
+	var kh := MeshInstance3D.new()
+	var khm := BoxMesh.new()
+	khm.size = Vector3(0.024, 0.036, 0.13)
+	kh.mesh = khm
+	kh.material_override = handle_mat
+	_knife_blade_pivot.add_child(kh)
+
+	var ring := MeshInstance3D.new()
+	var rm := TorusMesh.new()
+	rm.inner_radius = 0.016
+	rm.outer_radius = 0.025
+	ring.mesh = rm
+	ring.rotation_degrees = Vector3(0.0, 0.0, 90.0)
+	ring.position = Vector3(0.0, 0.0, 0.078)
+	ring.material_override = handle_mat
+	_knife_blade_pivot.add_child(ring)
+
+	var b1 := MeshInstance3D.new()
+	var b1m := BoxMesh.new()
+	b1m.size = Vector3(0.009, 0.038, 0.16)
+	b1.mesh = b1m
+	b1.position = Vector3(0.0, 0.014, -0.125)
+	b1.rotation_degrees = Vector3(14.0, 0.0, 0.0)
+	b1.material_override = blade_mat
+	_knife_blade_pivot.add_child(b1)
+
+	var b2 := MeshInstance3D.new()
+	var b2m := PrismMesh.new()
+	b2m.size = Vector3(0.008, 0.115, 0.036)
+	b2.mesh = b2m
+	b2.position = Vector3(0.0, 0.044, -0.225)
+	b2.rotation_degrees = Vector3(-68.0, 0.0, 0.0)
+	b2.material_override = blade_mat
+	_knife_blade_pivot.add_child(b2)
+
+	_configure_viewmodel_meshes(_shotgun_root)
+	_configure_viewmodel_meshes(_knife_root)
+
+
+func set_weapon_mode(weapon_id: int, holding_knife: bool) -> void:
+	_active_weapon_id = weapon_id
+	_holding_knife = holding_knife
+	_inspect_timer = 0.0
+	if _usps_root != null:
+		_usps_root.visible = (not holding_knife) and (weapon_id != GameState.WeaponType.SHOTGUN)
+		var sc := 0.0108 if weapon_id == GameState.WeaponType.DEAGLE else 0.0095
+		_usps_root.scale = Vector3(sc, sc, sc)
+	if _shotgun_root != null:
+		_shotgun_root.visible = (not holding_knife) and (weapon_id == GameState.WeaponType.SHOTGUN)
+	if _knife_root != null:
+		_knife_root.visible = holding_knife
+	_apply_weapon_skin()
+
+
+func trigger_inspect() -> void:
+	if _is_reloading:
+		return
+	_inspect_timer = 2.2
+
+
+func trigger_knife_slash() -> void:
+	_inspect_timer = 0.0
+	_knife_slash_timer = 0.28
+	_knife_slash_side = -_knife_slash_side
+	_recoil_pos_vel += Vector3(_knife_slash_side * 0.22, -0.08, -0.45)
+	_recoil_rot_vel += Vector3(-1.4, _knife_slash_side * 2.2, _knife_slash_side * 2.6)
 
 
 func _add_flash_box(sz: Vector3, mat: Material, pos: Vector3) -> void:
@@ -612,6 +791,8 @@ func reset_weapon_state() -> void:
 	_recoil_rot_vel = Vector3.ZERO
 	_sway_offset = Vector2.ZERO
 	_strafe_tilt = 0.0
+	_inspect_timer = 0.0
+	_knife_slash_timer = 0.0
 	if _muzzle_flash_group != null:
 		_muzzle_flash_group.visible = false
 	if _muzzle_flash_light != null:
@@ -634,6 +815,7 @@ func reset_weapon_state() -> void:
 func trigger_fire_effect(world_vfx_parent: Node, is_last_round: bool = false) -> void:
 	_flash_timer = 0.036
 	_shot_lock_timer = 0.24
+	_inspect_timer = 0.0
 	_slide_kick = 1.0
 	_trigger_kick = 1.0
 	_hammer_kick = 1.0
@@ -695,6 +877,7 @@ func trigger_fire_effect(world_vfx_parent: Node, is_last_round: bool = false) ->
 
 func trigger_reload(is_empty: bool, duration_seconds: float) -> void:
 	_is_reloading = true
+	_inspect_timer = 0.0
 	_reload_elapsed = 0.0
 	_reload_duration = maxf(duration_seconds, 0.5)
 	_reload_mag_seated = false
@@ -805,21 +988,45 @@ func update_animation(
 	if _shot_lock_timer > 0.0:
 		_shot_lock_timer = maxf(0.0, _shot_lock_timer - delta)
 
-	# Subtle alive figure-8 breathing when holding steady
+	# Subtle alive figure-8 breathing when holding steady + CS2 [F] Inspect & Knife Slash motion
 	var move_att := clampf(1.0 - hspeed / 7.5, 0.25, 1.0)
 	var breath_x := sin(_breath_time * 1.65) * 0.0022 * move_att
 	var breath_y := sin(_breath_time * 3.30) * 0.0016 * move_att
+
+	var insp_pos := Vector3.ZERO
+	var insp_rot := Vector3.ZERO
+	if _inspect_timer > 0.0:
+		_inspect_timer = maxf(0.0, _inspect_timer - delta)
+		var iprog := 1.0 - (_inspect_timer / 2.2)
+		var env := sin(clampf(iprog, 0.0, 1.0) * PI)
+		if _holding_knife:
+			insp_pos = Vector3(-0.04 * env, 0.035 * env, -0.02 * env)
+			insp_rot = Vector3(0.22 * env, 0.35 * env, 0.45 * env)
+			if _knife_blade_pivot != null:
+				_knife_blade_pivot.rotation.x = iprog * TAU * 2.0
+		else:
+			insp_pos = Vector3(-0.065 * env, 0.032 * env, -0.035 * env)
+			var flip := sin(iprog * TAU) * 0.55
+			insp_rot = Vector3(0.18 * env, 0.62 * env + flip * 0.25, -0.58 * env + flip * 0.45)
+	elif _knife_blade_pivot != null:
+		_knife_blade_pivot.rotation.x = lerpf(_knife_blade_pivot.rotation.x, 0.0, minf(delta * 14.0, 1.0))
+
+	if _knife_slash_timer > 0.0:
+		_knife_slash_timer = maxf(0.0, _knife_slash_timer - delta)
+		var sp := sin((_knife_slash_timer / 0.28) * PI)
+		insp_pos += Vector3(_knife_slash_side * -0.09 * sp, -0.02 * sp, -0.10 * sp)
+		insp_rot += Vector3(-0.35 * sp, _knife_slash_side * 0.55 * sp, _knife_slash_side * 0.65 * sp)
 
 	position = Vector3(
 		_sway_offset.x + _recoil_pos.x + breath_x - _strafe_tilt * 0.011,
 		_sway_offset.y + _recoil_pos.y + breath_y,
 		_recoil_pos.z
-	)
+	) + insp_pos
 	rotation = Vector3(
 		_recoil_rot.x,
 		-_sway_offset.x * 1.1 + _recoil_rot.y - _strafe_tilt * 0.018,
 		-_sway_offset.x * 0.8 + _recoil_rot.z - _strafe_tilt * 0.042
-	)
+	) + insp_rot
 
 	if _anim_player != null and not _is_reloading and _shot_lock_timer <= 0.0:
 		if on_floor and hspeed > 0.6 and _anim_player.has_animation("Rig|MK_walk"):

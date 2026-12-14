@@ -6,15 +6,22 @@ extends SubViewportContainer
 ## smooth camera transitions (Squad View vs. Locker Close-Up), ambient light beams,
 ## and automatic zero-cost pause during active gameplay.
 
+const MAX_SLOTS: int = 6
 const SLOT_POSITIONS: Array[Vector3] = [
-	Vector3(0.0, 0.08, 0.35),    # Center Hero (Local player / P1)
-	Vector3(-1.72, 0.0, -0.82),  # Left Wing (P2)
-	Vector3(1.72, 0.0, -0.82),   # Right Wing (P3)
+	Vector3(0.0, 0.08, 0.35),    # 0: Center Hero (Local player)
+	Vector3(-1.68, 0.0, -0.78),  # 1: Left Inner
+	Vector3(1.68, 0.0, -0.78),   # 2: Right Inner
+	Vector3(-3.18, -0.04, -1.78),# 3: Left Outer
+	Vector3(3.18, -0.04, -1.78), # 4: Right Outer
+	Vector3(0.0, -0.04, -2.18),  # 5: Back Center
 ]
 const SLOT_BASE_YAWS: Array[float] = [
-	PI,              # Center faces straight toward camera (+Z)
-	PI + 0.28,       # Left angled slightly inward
-	PI - 0.28,       # Right angled slightly inward
+	PI,
+	PI + 0.24,
+	PI - 0.24,
+	PI + 0.36,
+	PI - 0.36,
+	PI,
 ]
 
 var _viewport: SubViewport
@@ -28,14 +35,14 @@ var _motes_mmi: MultiMeshInstance3D
 var _mote_bases: Array[Vector3] = []
 var _mote_phases: PackedFloat32Array = PackedFloat32Array()
 
-# Per-slot cached scene state (0 = Center Hero, 1 = Left, 2 = Right)
+# Per-slot cached scene state (up to 6 squad pedestals)
 var _slot_anchors: Array[Node3D] = []
 var _slot_rig_holders: Array[Node3D] = []
-var _slot_rig_ctrls: Array[Variant] = [null, null, null]
+var _slot_rig_ctrls: Array[Variant] = [null, null, null, null, null, null]
 var _slot_ring_mats: Array[StandardMaterial3D] = []
 var _slot_name_labels: Array[Label3D] = []
 var _slot_sub_labels: Array[Label3D] = []
-var _slot_keys: Array[String] = ["", "", ""]
+var _slot_keys: Array[String] = ["", "", "", "", "", ""]
 
 # Camera framing & interactive hero drag rotation
 var _camera_mode: int = 0 # 0 = Squad JUGAR, 1 = Locker TAQUILLA
@@ -217,10 +224,11 @@ func _build_stage() -> void:
 	ped_mat.roughness = 0.28
 	ped_mat.metallic = 0.72
 
-	for i in range(3):
+	for i in range(MAX_SLOTS):
 		var anchor := Node3D.new()
 		anchor.name = "Pedestal_%d" % i
 		anchor.position = SLOT_POSITIONS[i]
+		anchor.visible = (i < 3)
 		_world_root.add_child(anchor)
 		_slot_anchors.append(anchor)
 
@@ -326,9 +334,11 @@ func set_stage_active(active: bool) -> void:
 
 func set_camera_mode(mode: int) -> void:
 	_camera_mode = clampi(mode, 0, 1)
-	if _slot_anchors.size() >= 3:
-		_slot_anchors[1].visible = (_camera_mode == 0)
-		_slot_anchors[2].visible = (_camera_mode == 0)
+	for i in range(1, _slot_anchors.size()):
+		if _camera_mode != 0:
+			_slot_anchors[i].visible = false
+		else:
+			_slot_anchors[i].visible = (i < 3) or (_slot_keys[i] != "EMPTY" and not _slot_keys[i].is_empty())
 
 
 func reset_hero_rotation() -> void:
@@ -356,13 +366,18 @@ func _apply_stage_graphics() -> void:
 ## Each entry in `slots` is: { "occupied": bool, "name": String, "sub": String, "role": int,
 ##   "shooter_skin": int, "entity_skin": int, "glove_skin": int, "accent": Color }
 func update_squad_slots(slots: Array[Dictionary]) -> void:
-	for i in range(3):
+	for i in range(MAX_SLOTS):
 		var data: Dictionary = slots[i] if i < slots.size() else {"occupied": false}
 		var occupied: bool = bool(data.get("occupied", false))
 		var rmat := _slot_ring_mats[i]
 		var n_lbl := _slot_name_labels[i]
 		var s_lbl := _slot_sub_labels[i]
 		var holder := _slot_rig_holders[i]
+
+		if i >= 3:
+			_slot_anchors[i].visible = occupied and (_camera_mode == 0)
+		elif i >= 1:
+			_slot_anchors[i].visible = (_camera_mode == 0)
 
 		if not occupied:
 			if _slot_keys[i] != "EMPTY":
@@ -375,7 +390,7 @@ func update_squad_slots(slots: Array[Dictionary]) -> void:
 			rmat.emission = Color(0.14, 0.20, 0.32)
 			rmat.emission_energy_multiplier = 0.55
 			n_lbl.text = ""
-			s_lbl.text = "+ ESPERANDO JUGADOR"
+			s_lbl.text = "+ ESPERANDO JUGADOR" if i < 3 else ""
 			s_lbl.position.y = 0.28
 			s_lbl.modulate = Color(0.42, 0.52, 0.66, 0.72)
 			continue
@@ -402,7 +417,7 @@ func update_squad_slots(slots: Array[Dictionary]) -> void:
 		if _slot_keys[i] != cache_key:
 			_slot_keys[i] = cache_key
 			var rig_data := CharacterCatalog.build_character_rig(holder, role, s_skin, e_skin, g_skin)
-			_slot_rig_ctrls[i] = rig_data.get("rig_ctrl", null)
+			_slot_rig_ctrls[i] = rig_data.get("rig_controller", null)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -443,7 +458,7 @@ func _process(delta: float) -> void:
 		_slot_rig_holders[0].rotation.y = SLOT_BASE_YAWS[0] + _hero_user_yaw
 
 	# Drive live idle animations on all visible 3D characters
-	for i in range(3):
+	for i in range(MAX_SLOTS):
 		var ctrl = _slot_rig_ctrls[i]
 		if ctrl != null and is_instance_valid(ctrl) and ctrl.has_method("update_state"):
 			ctrl.call("update_state", delta, Vector3.ZERO, 0.0, false, false, false)

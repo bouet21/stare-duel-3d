@@ -46,15 +46,21 @@ class CrosshairOverlay extends Control:
 			draw_circle(c, 4.0, dot_col)
 			draw_arc(c, 14.0, 0.0, TAU, 24, dot_col, 1.5)
 		else:
-			var gap := clampf(4.0 + spread_rad * 420.0, 4.0, 38.0)
-			var length := 8.0
-			var col := Color(0.25, 1.0, 0.48, 0.94)
+			var base_gap := GameState.crosshair_gap
+			var dyn_extra := (spread_rad * 420.0) if GameState.crosshair_dynamic else 0.0
+			var gap := clampf(base_gap + dyn_extra, 0.0, 42.0)
+			var length := GameState.crosshair_size
+			var thick := GameState.crosshair_thickness
+			var col := GameState.get_crosshair_color()
 			var dirs: Array[Vector2] = [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]
 			for dir in dirs:
 				var p1: Vector2 = c + dir * gap
 				var p2: Vector2 = c + dir * (gap + length)
-				draw_line(p1, p2, Color(0, 0, 0, 0.78), 3.6)
-				draw_line(p1, p2, col, 1.8)
+				draw_line(p1, p2, Color(0, 0, 0, 0.80), thick + 2.0)
+				draw_line(p1, p2, col, thick)
+			if GameState.crosshair_dot:
+				draw_circle(c, maxf(1.5, thick * 0.75) + 0.9, Color(0, 0, 0, 0.80))
+				draw_circle(c, maxf(1.5, thick * 0.75), col)
 
 		# Snappy Fortnite-style Hitmarker X with initial pop expansion
 		if hit_timer > 0.0:
@@ -144,6 +150,26 @@ var _scoreboard_panel: PanelContainer
 var _scoreboard_vbox: VBoxContainer
 var _scoreboard_was_visible: bool = false
 
+# Voice, Text Chat, Weapon Tag & MVP Summary (v2.0.0)
+const VoiceChatManagerScript := preload("res://scripts/audio/voice_chat_manager.gd")
+var voice_manager: VoiceChatManagerScript = null
+var _weapon_tag_lbl: Label
+var _voice_pill: PanelContainer
+var _voice_lbl: Label
+var _voice_accum: float = 0.0
+var _chat_box: VBoxContainer
+var _chat_history: VBoxContainer
+var _chat_input_panel: PanelContainer
+var _chat_input: LineEdit
+var _chat_open: bool = false
+var _mvp_backdrop: ColorRect
+var _mvp_title_lbl: Label
+var _mvp_sub_lbl: Label
+var _mvp_badge_lbl: Label
+var _mvp_table_vbox: VBoxContainer
+var _mvp_rematch_btn: Button
+var _mvp_lobby_btn: Button
+
 var _pause_backdrop: ColorRect
 var _pause_fps_lbl: Label
 var _pause_context_lbl: Label
@@ -165,10 +191,71 @@ var _lobby_btn: Button
 func _ready() -> void:
 	_build_hud()
 	NetworkManager.players_updated.connect(_on_players_updated_hud)
+	NetworkManager.pings_updated.connect(_on_players_updated_hud)
+	NetworkManager.chat_message_received.connect(_on_chat_message_received)
 	GameState.video_settings_changed.connect(_on_video_settings_changed)
 	GameState.audio_settings_changed.connect(_on_audio_settings_changed)
+	GameState.crosshair_settings_changed.connect(_on_crosshair_settings_changed)
 	_on_video_settings_changed()
 	_on_audio_settings_changed()
+
+
+func _on_crosshair_settings_changed() -> void:
+	if _crosshair != null:
+		_crosshair.queue_redraw()
+
+
+func is_chat_open() -> bool:
+	return _chat_open
+
+
+func open_chat() -> void:
+	if _pause_backdrop.visible or (_mvp_backdrop != null and _mvp_backdrop.visible):
+		return
+	_chat_open = true
+	_chat_input_panel.visible = true
+	_chat_input.text = ""
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_chat_input.grab_focus()
+
+
+func close_chat(recapture: bool = true) -> void:
+	_chat_open = false
+	if _chat_input_panel != null:
+		_chat_input_panel.visible = false
+	if _chat_input != null:
+		_chat_input.release_focus()
+	if recapture and not _pause_backdrop.visible and (_mvp_backdrop == null or not _mvp_backdrop.visible) and GameState.current_phase != GameState.MatchPhase.MATCH_END:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _on_chat_submitted(text: String) -> void:
+	var msg := text.strip_edges()
+	if not msg.is_empty():
+		NetworkManager.send_chat_message(msg)
+	close_chat(true)
+
+
+func _on_chat_message_received(sender_name: String, message: String, col: Color) -> void:
+	if _chat_history == null:
+		return
+	var lbl := Label.new()
+	lbl.text = "%s: %s" % [sender_name, message]
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.custom_minimum_size = Vector2(340, 0)
+	lbl.add_theme_font_size_override("font_size", 13)
+	lbl.add_theme_color_override("font_color", col)
+	lbl.add_theme_color_override("font_outline_color", Color(0.02, 0.03, 0.05, 0.95))
+	lbl.add_theme_constant_override("outline_size", 4)
+	_chat_history.add_child(lbl)
+	while _chat_history.get_child_count() > 6:
+		var old := _chat_history.get_child(0)
+		_chat_history.remove_child(old)
+		old.queue_free()
+	var tw := lbl.create_tween()
+	tw.tween_interval(9.5)
+	tw.tween_property(lbl, "modulate:a", 0.0, 0.8)
+	tw.tween_callback(lbl.queue_free)
 
 
 func _on_audio_settings_changed() -> void:
@@ -448,27 +535,288 @@ func _build_hud() -> void:
 	br_panel.custom_minimum_size = Vector2(260, 68)
 	add_child(br_panel)
 
+	var br_v := VBoxContainer.new()
+	br_v.add_theme_constant_override("separation", 0)
+	br_panel.add_child(br_v)
+
+	_weapon_tag_lbl = Label.new()
+	_weapon_tag_lbl.text = "USP-S  ·  [1/2] [F] [Z] [T] [V]"
+	_weapon_tag_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_weapon_tag_lbl.add_theme_font_size_override("font_size", 10)
+	_weapon_tag_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	br_v.add_child(_weapon_tag_lbl)
+
 	_ammo_lbl = Label.new()
 	_ammo_lbl.text = "12 / ∞"
 	_ammo_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_ammo_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_ammo_lbl.add_theme_font_size_override("font_size", 26)
-	br_panel.add_child(_ammo_lbl)
+	_ammo_lbl.add_theme_font_size_override("font_size", 24)
+	br_v.add_child(_ammo_lbl)
 
-	# 8. Scoreboard (Tab)
+	# 7b. Voice Chat Speaking Pill (Left Side)
+	_voice_pill = UiTheme.make_hud_box(Color(0.22, 0.92, 0.56, 0.9), 2)
+	_voice_pill.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_voice_pill.position = Vector2(20, -345)
+	_voice_pill.custom_minimum_size = Vector2(250, 30)
+	_voice_pill.visible = false
+	add_child(_voice_pill)
+
+	_voice_lbl = Label.new()
+	_voice_lbl.text = "🎙 TRANSMITIENDO"
+	_voice_lbl.add_theme_font_size_override("font_size", 12)
+	_voice_lbl.add_theme_color_override("font_color", Color(0.42, 1.0, 0.68))
+	_voice_pill.add_child(_voice_lbl)
+
+	# 7c. In-Game Text Chat (Bottom-Left above HP panel)
+	_chat_box = VBoxContainer.new()
+	_chat_box.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_chat_box.position = Vector2(20, -308)
+	_chat_box.size = Vector2(360, 180)
+	_chat_box.alignment = BoxContainer.ALIGNMENT_END
+	_chat_box.add_theme_constant_override("separation", 4)
+	_chat_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_chat_box)
+
+	_chat_history = VBoxContainer.new()
+	_chat_history.add_theme_constant_override("separation", 2)
+	_chat_history.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_chat_box.add_child(_chat_history)
+
+	_chat_input_panel = UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
+	_chat_input_panel.visible = false
+	_chat_box.add_child(_chat_input_panel)
+
+	var chat_row := HBoxContainer.new()
+	chat_row.add_theme_constant_override("separation", 6)
+	_chat_input_panel.add_child(chat_row)
+
+	var chat_tag := Label.new()
+	chat_tag.text = "CHAT:"
+	chat_tag.add_theme_font_size_override("font_size", 12)
+	chat_tag.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	chat_row.add_child(chat_tag)
+
+	_chat_input = LineEdit.new()
+	_chat_input.placeholder_text = "Escribe y pulsa Enter (Esc cierra)..."
+	_chat_input.max_length = 120
+	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_input.text_submitted.connect(_on_chat_submitted)
+	chat_row.add_child(_chat_input)
+
+	# 8. Scoreboard (Tab) — upgraded for 6 players + Real Ping (ms)
 	_scoreboard_panel = UiTheme.make_hud_box(UiTheme.COL_AMBER, 2)
 	_scoreboard_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_scoreboard_panel.position = Vector2(-260, -150)
-	_scoreboard_panel.custom_minimum_size = Vector2(520, 230)
+	_scoreboard_panel.position = Vector2(-310, -195)
+	_scoreboard_panel.custom_minimum_size = Vector2(620, 260)
 	_scoreboard_panel.visible = false
 	add_child(_scoreboard_panel)
 
 	_scoreboard_vbox = VBoxContainer.new()
-	_scoreboard_vbox.add_theme_constant_override("separation", 8)
+	_scoreboard_vbox.add_theme_constant_override("separation", 6)
 	_scoreboard_panel.add_child(_scoreboard_vbox)
+
+	# 8b. End-of-Match MVP & Stats Overlay
+	_build_mvp_summary_panel()
 
 	# 9. Redesigned Fullscreen Dimmed In-Game Pause Menu (Esc)
 	_build_pause_menu()
+
+
+func _build_mvp_summary_panel() -> void:
+	_mvp_backdrop = ColorRect.new()
+	_mvp_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mvp_backdrop.color = Color(0.01, 0.014, 0.024, 0.84)
+	_mvp_backdrop.visible = false
+	_mvp_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_mvp_backdrop)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mvp_backdrop.add_child(center)
+
+	var card := UiTheme.make_glass_card(UiTheme.COL_AMBER, 3, 28, 22)
+	card.custom_minimum_size = Vector2(820, 480)
+	center.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 12)
+	card.add_child(v)
+
+	_mvp_title_lbl = Label.new()
+	_mvp_title_lbl.text = "🏆 FIN DE LA PARTIDA"
+	_mvp_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_mvp_title_lbl.add_theme_font_size_override("font_size", 28)
+	_mvp_title_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	v.add_child(_mvp_title_lbl)
+
+	_mvp_sub_lbl = Label.new()
+	_mvp_sub_lbl.text = ""
+	_mvp_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_mvp_sub_lbl.add_theme_font_size_override("font_size", 14)
+	_mvp_sub_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	v.add_child(_mvp_sub_lbl)
+
+	var mvp_pill := PanelContainer.new()
+	mvp_pill.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.14, 0.10, 0.04, 0.92), UiTheme.COL_AMBER, 8, 16, 10, 2))
+	v.add_child(mvp_pill)
+
+	_mvp_badge_lbl = Label.new()
+	_mvp_badge_lbl.text = "👑 MVP DE LA PARTIDA"
+	_mvp_badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_mvp_badge_lbl.add_theme_font_size_override("font_size", 16)
+	_mvp_badge_lbl.add_theme_color_override("font_color", Color(1.0, 0.92, 0.45))
+	mvp_pill.add_child(_mvp_badge_lbl)
+
+	_mvp_table_vbox = VBoxContainer.new()
+	_mvp_table_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_mvp_table_vbox.add_theme_constant_override("separation", 6)
+	v.add_child(_mvp_table_vbox)
+
+	var btns := HBoxContainer.new()
+	btns.alignment = BoxContainer.ALIGNMENT_CENTER
+	btns.add_theme_constant_override("separation", 14)
+	v.add_child(btns)
+
+	_mvp_rematch_btn = Button.new()
+	_mvp_rematch_btn.text = "▶  REVANCHA"
+	_mvp_rematch_btn.custom_minimum_size = Vector2(200, 44)
+	UiTheme.style_button(_mvp_rematch_btn, "play_gold", 15)
+	_mvp_rematch_btn.pressed.connect(func() -> void:
+		_mvp_backdrop.visible = false
+		rematch_requested.emit()
+	)
+	btns.add_child(_mvp_rematch_btn)
+
+	_mvp_lobby_btn = Button.new()
+	_mvp_lobby_btn.text = "VOLVER AL LOBBY"
+	_mvp_lobby_btn.custom_minimum_size = Vector2(200, 44)
+	UiTheme.style_button(_mvp_lobby_btn, "accent", 14)
+	_mvp_lobby_btn.pressed.connect(func() -> void:
+		_mvp_backdrop.visible = false
+		return_to_lobby_requested.emit()
+	)
+	btns.add_child(_mvp_lobby_btn)
+
+	var quit_btn := Button.new()
+	quit_btn.text = "SALIR AL MENÚ"
+	quit_btn.custom_minimum_size = Vector2(180, 44)
+	UiTheme.style_button(quit_btn, "danger", 14)
+	quit_btn.pressed.connect(func() -> void:
+		_mvp_backdrop.visible = false
+		disconnect_requested.emit()
+	)
+	btns.add_child(quit_btn)
+
+
+func show_match_end_summary(winner_peer_id: int, winner_name: String, scores_dict: Dictionary, stats_dict: Dictionary, target_goal: int) -> void:
+	if _mvp_backdrop == null:
+		return
+	close_chat(false)
+	_pause_backdrop.visible = false
+	var w_score := int(scores_dict.get(winner_peer_id, 0))
+	_mvp_title_lbl.text = "🏆 ¡%s GANA LA PARTIDA!" % winner_name.to_upper()
+	_mvp_sub_lbl.text = "%s · Alcanzó %d / %d puntos" % [GameState.get_mode_name().to_upper(), w_score, target_goal]
+
+	for ch in _mvp_table_vbox.get_children():
+		_mvp_table_vbox.remove_child(ch)
+		ch.queue_free()
+
+	# Header row
+	var hdr := HBoxContainer.new()
+	_mvp_table_vbox.add_child(hdr)
+	var cols: Array = [["JUGADOR", 0], ["PTS", 54], ["BAJAS", 64], ["HS", 54], ["CONGEL.", 76], ["BHOP MÁX", 94], ["SUPERV.", 76]]
+	for c_spec in cols:
+		var cl := Label.new()
+		cl.text = str(c_spec[0])
+		cl.add_theme_font_size_override("font_size", 11)
+		cl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+		if int(c_spec[1]) == 0:
+			cl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		else:
+			cl.custom_minimum_size = Vector2(int(c_spec[1]), 0)
+			cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		hdr.add_child(cl)
+	_mvp_table_vbox.add_child(UiTheme.make_divider())
+
+	# Compute MVP & sort rows
+	var pids: Array = NetworkManager.players.keys()
+	var mvp_pid := winner_peer_id
+	var best_mvp_val := -1
+	for pid_v in pids:
+		var pid: int = int(pid_v)
+		var st: Dictionary = stats_dict.get(pid, stats_dict.get(str(pid), {}))
+		var sc: int = int(scores_dict.get(pid, NetworkManager.players[pid].get("score", 0)))
+		var val: int = sc * 100 + int(st.get("kills", 0)) * 35 + int(st.get("headshots", 0)) * 20 + int(st.get("freezes", 0)) * 12 + int(st.get("max_bhop", 0)) / 20
+		if val > best_mvp_val:
+			best_mvp_val = val
+			mvp_pid = pid
+
+	pids.sort_custom(func(a: int, b: int) -> bool:
+		var sa: int = int(scores_dict.get(a, NetworkManager.players[a].get("score", 0)))
+		var sb: int = int(scores_dict.get(b, NetworkManager.players[b].get("score", 0)))
+		if sa != sb:
+			return sa > sb
+		var ka: int = int((stats_dict.get(a, {}) as Dictionary).get("kills", 0))
+		var kb: int = int((stats_dict.get(b, {}) as Dictionary).get("kills", 0))
+		return ka > kb
+	)
+
+	var mvp_name := str(NetworkManager.players.get(mvp_pid, {}).get("name", winner_name))
+	var mvp_st: Dictionary = stats_dict.get(mvp_pid, stats_dict.get(str(mvp_pid), {}))
+	_mvp_badge_lbl.text = "👑 MVP: %s  ·  %d Bajas · %d Headshots · %d Congelaciones · %d u/s Bhop Máx" % [
+		mvp_name.to_upper(),
+		int(mvp_st.get("kills", 0)),
+		int(mvp_st.get("headshots", 0)),
+		int(mvp_st.get("freezes", 0)),
+		int(mvp_st.get("max_bhop", 0)),
+	]
+
+	for pid_v in pids:
+		var pid: int = int(pid_v)
+		var info: Dictionary = NetworkManager.players[pid]
+		var st: Dictionary = stats_dict.get(pid, stats_dict.get(str(pid), {}))
+		var is_mvp := (pid == mvp_pid)
+		var row_card := PanelContainer.new()
+		row_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(
+			Color(0.13, 0.11, 0.06, 0.92) if is_mvp else Color(0.06, 0.075, 0.11, 0.9),
+			UiTheme.COL_AMBER if is_mvp else Color(0.18, 0.22, 0.30, 0.7),
+			5, 10, 6, 1
+		))
+		_mvp_table_vbox.add_child(row_card)
+
+		var rh := HBoxContainer.new()
+		row_card.add_child(rh)
+
+		var n_l := Label.new()
+		var bot_tag := " [BOT]" if bool(info.get("is_bot", false)) else ""
+		n_l.text = ("%s %s%s" % ["👑" if is_mvp else "▸", str(info.get("name", "Jugador")), bot_tag])
+		n_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		n_l.add_theme_font_size_override("font_size", 13)
+		n_l.add_theme_color_override("font_color", UiTheme.COL_AMBER if is_mvp else UiTheme.COL_TEXT_MAIN)
+		rh.add_child(n_l)
+
+		var vals: Array = [
+			[str(int(scores_dict.get(pid, info.get("score", 0)))), 54, UiTheme.COL_AMBER],
+			[str(int(st.get("kills", 0))), 64, Color(0.95, 0.95, 0.98)],
+			[str(int(st.get("headshots", 0))), 54, Color(1.0, 0.78, 0.28)],
+			[str(int(st.get("freezes", 0))), 76, UiTheme.COL_CYAN],
+			["%d u/s" % int(st.get("max_bhop", 0)), 94, Color(0.45, 1.0, 0.75)],
+			["%ds" % int(st.get("survive_sec", 0)), 76, UiTheme.COL_TEXT_SUB],
+		]
+		for v_spec in vals:
+			var vl := Label.new()
+			vl.text = str(v_spec[0])
+			vl.custom_minimum_size = Vector2(int(v_spec[1]), 0)
+			vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			vl.add_theme_font_size_override("font_size", 13)
+			vl.add_theme_color_override("font_color", v_spec[2])
+			rh.add_child(vl)
+
+	var is_host := NetworkManager.is_host()
+	_mvp_rematch_btn.visible = is_host
+	_mvp_lobby_btn.visible = is_host
+	_mvp_backdrop.visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func _build_pause_menu() -> void:
@@ -769,11 +1117,34 @@ func _process(delta: float) -> void:
 		if _hit_text_timer <= 0.0:
 			_hit_text_lbl.visible = false
 
-	var show_tab := Input.is_action_pressed(&"scoreboard") and not _pause_backdrop.visible
+	var show_tab := Input.is_action_pressed(&"scoreboard") and not _pause_backdrop.visible and not _chat_open and (_mvp_backdrop == null or not _mvp_backdrop.visible)
 	_scoreboard_panel.visible = show_tab
 	if show_tab and not _scoreboard_was_visible:
 		_refresh_scoreboard()
 	_scoreboard_was_visible = show_tab
+
+	# Update Voice Chat speaking indicator every 0.12s
+	_voice_accum += delta
+	if _voice_accum >= 0.12:
+		_voice_accum = 0.0
+		_refresh_voice_indicator()
+
+
+func _refresh_voice_indicator() -> void:
+	if _voice_pill == null or voice_manager == null or not is_instance_valid(voice_manager):
+		return
+	var parts: Array[String] = []
+	if voice_manager.is_local_transmitting:
+		parts.append("🎙 TÚ")
+	var speakers: Array[String] = voice_manager.get_active_speaker_names()
+	for sp in speakers:
+		parts.append("🔊 %s" % sp)
+	if parts.is_empty():
+		_voice_pill.visible = false
+	else:
+		_voice_pill.visible = true
+		_voice_lbl.text = "  ·  ".join(parts)
+		_voice_lbl.add_theme_color_override("font_color", Color(0.42, 1.0, 0.68) if voice_manager.is_local_transmitting else UiTheme.COL_CYAN)
 
 
 func update_player_state(data: Dictionary) -> void:
@@ -841,10 +1212,14 @@ func update_player_state(data: Dictionary) -> void:
 				_hp_lbl.add_theme_color_override("font_color", Color(0.42, 0.98, 0.58) if hp > 40 else UiTheme.COL_CRIMSON.lightened(0.1))
 		var is_rel := bool(data.get("is_reloading", false))
 		var ammo_val := int(data.get("ammo", 12))
+		var hold_knife := bool(data.get("holding_knife", false))
+		var w_name := str(data.get("weapon_name", "USP-S"))
 		var fl_tag := ("_F1" if flash_on else "_F0") if GameState.is_blackout_mode(m) else ""
-		var ammo_k := (("TAG_RUN_%d" % m) + fl_tag) if is_tag else (("REL" if is_rel else str(ammo_val)) + fl_tag)
+		var ammo_k := (("TAG_RUN_%d" % m) + fl_tag) if is_tag else (("KNIFE" if hold_knife else ("REL" if is_rel else ("%s_%d" % [w_name, ammo_val]))) + fl_tag)
 		if ammo_k != _last_ammo_key:
 			_last_ammo_key = ammo_k
+			if _weapon_tag_lbl != null:
+				_weapon_tag_lbl.text = ("%s  ·  [1/2] [F] [Z] [T] [V]" % w_name.to_upper()) if not is_tag else "[Z] Ping · [T] Chat · [V] Voz"
 			if m == GameState.GameMode.HOT_POTATO:
 				_ammo_lbl.text = "HUYE DE LA PATATA"
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
@@ -854,6 +1229,9 @@ func update_player_state(data: Dictionary) -> void:
 			elif is_tag:
 				_ammo_lbl.text = "PILLA-PILLA · HUYE"
 				_ammo_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78))
+			elif hold_knife:
+				_ammo_lbl.text = "🔪 CUCHILLO (+10%)"
+				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
 			elif is_rel:
 				_ammo_lbl.text = "RECARGANDO..."
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
@@ -992,6 +1370,11 @@ func reset_hud_overlays() -> void:
 		_status_tint_rect.visible = false
 	if _banner_panel != null:
 		_banner_panel.visible = false
+	if _mvp_backdrop != null:
+		_mvp_backdrop.visible = false
+	if _voice_pill != null:
+		_voice_pill.visible = false
+	close_chat(false)
 	_banner_timer = 0.0
 	_last_round_num = -1
 	_last_timer_sec = -1
@@ -1135,6 +1518,35 @@ func _refresh_scoreboard() -> void:
 	_scoreboard_vbox.add_child(header)
 	_scoreboard_vbox.add_child(UiTheme.make_divider())
 
+	var col_hdr := HBoxContainer.new()
+	_scoreboard_vbox.add_child(col_hdr)
+	var ch1 := Label.new()
+	ch1.text = "JUGADOR"
+	ch1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ch1.add_theme_font_size_override("font_size", 11)
+	ch1.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	col_hdr.add_child(ch1)
+	var ch2 := Label.new()
+	ch2.text = "ROL"
+	ch2.custom_minimum_size = Vector2(115, 0)
+	ch2.add_theme_font_size_override("font_size", 11)
+	ch2.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	col_hdr.add_child(ch2)
+	var ch3 := Label.new()
+	ch3.text = "PUNTOS"
+	ch3.custom_minimum_size = Vector2(72, 0)
+	ch3.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	ch3.add_theme_font_size_override("font_size", 11)
+	ch3.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	col_hdr.add_child(ch3)
+	var ch4 := Label.new()
+	ch4.text = "PING"
+	ch4.custom_minimum_size = Vector2(68, 0)
+	ch4.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	ch4.add_theme_font_size_override("font_size", 11)
+	ch4.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
+	col_hdr.add_child(ch4)
+
 	var peer_ids: Array = NetworkManager.players.keys()
 	peer_ids.sort_custom(func(a: int, b: int) -> bool:
 		return int(NetworkManager.players[a].get("score", 0)) > int(NetworkManager.players[b].get("score", 0))
@@ -1143,15 +1555,16 @@ func _refresh_scoreboard() -> void:
 	for pid_var in peer_ids:
 		var pid: int = int(pid_var)
 		var info: Dictionary = NetworkManager.players[pid]
+		var is_bot := bool(info.get("is_bot", false))
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.075, 0.085, 0.12, 0.9), Color(0.18, 0.22, 0.30, 0.8), 5, 12, 6, 1))
+		card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.075, 0.085, 0.12, 0.9), Color(0.18, 0.22, 0.30, 0.8), 5, 12, 5, 1))
 		_scoreboard_vbox.add_child(card)
 
 		var row := HBoxContainer.new()
 		card.add_child(row)
 
 		var name_l := Label.new()
-		name_l.text = str(info.get("name", "Jugador"))
+		name_l.text = str(info.get("name", "Jugador")) + ("  [BOT]" if is_bot else "")
 		name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(name_l)
 
@@ -1166,5 +1579,18 @@ func _refresh_scoreboard() -> void:
 		var goal := GameState.ENTITY_ROUNDS_TO_WIN if (GameState.does_entity_win_at_five() and r == GameState.Role.ENTITY) else GameState.rounds_to_win
 		score_l.text = "%d / %d" % [int(info.get("score", 0)), goal]
 		score_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		score_l.custom_minimum_size = Vector2(70, 0)
+		score_l.custom_minimum_size = Vector2(72, 0)
 		row.add_child(score_l)
+
+		var ping_l := Label.new()
+		ping_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		ping_l.custom_minimum_size = Vector2(68, 0)
+		if is_bot:
+			ping_l.text = "IA"
+			ping_l.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+		else:
+			var pms := NetworkManager.get_player_ping(pid)
+			ping_l.text = "%d ms" % pms
+			var pcol := Color(0.42, 0.98, 0.58) if pms < 65 else (UiTheme.COL_AMBER if pms < 135 else UiTheme.COL_CRIMSON.lightened(0.1))
+			ping_l.add_theme_color_override("font_color", pcol)
+		row.add_child(ping_l)

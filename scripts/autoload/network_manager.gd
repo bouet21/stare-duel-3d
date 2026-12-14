@@ -9,6 +9,9 @@ signal match_start_requested
 signal return_to_lobby_requested
 signal steam_lobby_ready(lobby_id: int)
 signal steam_invite_received(inviter_name: String, lobby_id: int)
+signal chat_message_received(sender_name: String, text: String, col: Color)
+signal voice_packet_received(sender_pid: int, pcm_bytes: PackedByteArray)
+signal pings_updated
 
 const DEFAULT_PORT: int = 7777
 const STEAM_TEST_APP_ID: int = 480 # Spacewar AppID for testing GodotSteam
@@ -21,6 +24,12 @@ var local_glove_skin: int = 0
 
 # peer_id (int) -> { "name": String, "steam_id": int, "score": int, "role": int, "shooter_skin": int, "entity_skin": int, "glove_skin": int }
 var players: Dictionary = {}
+# peer_id (int) -> RTT ping in ms (0 for host / bots)
+var player_pings: Dictionary = {}
+# peer_id (int) -> { "kills": int, "headshots": int, "freezes": int, "max_bhop": int, "survive_sec": float, "deaths": int }
+var match_stats: Dictionary = {}
+var _ping_send_accum: float = 0.0
+var _ping_bcast_accum: float = 0.0
 
 # Steam runtime bridge (zero compile errors even when GodotSteam GDExtension is not yet installed)
 var steam_available: bool = false
@@ -45,9 +54,21 @@ func _ready() -> void:
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if steam_initialized and _steam_singleton != null:
 		_steam_singleton.call("run_callbacks")
+	if multiplayer.multiplayer_peer != null and transport_mode != GameState.TransportMode.NONE and transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+		if is_host():
+			_ping_bcast_accum += delta
+			if _ping_bcast_accum >= 1.8:
+				_ping_bcast_accum = 0.0
+				player_pings[1] = 0
+				_rpc_sync_pings.rpc(player_pings)
+		else:
+			_ping_send_accum += delta
+			if _ping_send_accum >= 1.5:
+				_ping_send_accum = 0.0
+				_rpc_ping_req.rpc_id(1, Time.get_ticks_msec())
 
 
 func _detect_and_init_steam() -> void:
@@ -402,6 +423,8 @@ func disconnect_session() -> void:
 		multiplayer.multiplayer_peer = null
 
 	players.clear()
+	player_pings.clear()
+	match_stats.clear()
 	transport_mode = GameState.TransportMode.NONE
 	GameState.current_phase = GameState.MatchPhase.LOBBY
 	players_updated.emit()
@@ -496,7 +519,7 @@ func _rpc_update_player_skins(shooter_skin: int, entity_skin: int, glove_skin: i
 		_sync_lobby_state_to_all()
 
 
-func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id: int, map_id: int = -1, mode_id: int = -1, round_duration: int = -1, gaze_mode: int = -1) -> void:
+func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id: int, map_id: int = -1, mode_id: int = -1, round_duration: int = -1, gaze_mode: int = -1, match_opts: Dictionary = {}) -> void:
 	if not is_host():
 		return
 	GameState.rounds_to_win = clampi(rounds_to_win, 1, 30)
@@ -510,19 +533,170 @@ func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id
 		GameState.round_duration_seconds = clampi(round_duration, 15, 300)
 	if gaze_mode >= 0:
 		GameState.entity_gaze_mode = clampi(gaze_mode, 0, 2)
+	if not match_opts.is_empty():
+		GameState.apply_match_options_dict(match_opts)
 	_sync_lobby_state_to_all()
 
 
 func host_start_match() -> void:
 	if not is_host():
 		return
-	if players.size() < 2 and transport_mode != GameState.TransportMode.SOLO_PRACTICE:
-		status_message.emit("Se necesitan al menos 2 jugadores (idealmente 3) para iniciar.")
+	var total_participants := players.size() + GameState.bot_fill_count
+	if total_participants < 2 and transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+		status_message.emit("Se necesitan al menos 2 jugadores (o activa Bots IA) para iniciar.")
 		return
 	for pid in players.keys():
 		players[pid]["score"] = 0
+	reset_match_stats()
 	_sync_lobby_state_to_all()
 	_rpc_start_match.rpc()
+
+
+func reset_match_stats() -> void:
+	match_stats.clear()
+	for pid in players.keys():
+		ensure_stat_entry(int(pid))
+
+
+func ensure_stat_entry(pid: int) -> Dictionary:
+	if not match_stats.has(pid):
+		match_stats[pid] = {
+			"kills": 0,
+			"headshots": 0,
+			"freezes": 0,
+			"max_bhop": 0,
+			"survive_sec": 0.0,
+			"deaths": 0,
+		}
+	return match_stats[pid]
+
+
+func record_stat_add(pid: int, key: String, delta_val: float = 1.0) -> void:
+	var st := ensure_stat_entry(pid)
+	if key == "survive_sec":
+		st[key] = float(st.get(key, 0.0)) + delta_val
+	else:
+		st[key] = int(st.get(key, 0)) + int(round(delta_val))
+
+
+func report_local_max_bhop(speed_u: int) -> void:
+	if multiplayer.multiplayer_peer == null:
+		return
+	var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else 1
+	var st := ensure_stat_entry(local_id)
+	if speed_u <= int(st.get("max_bhop", 0)):
+		return
+	st["max_bhop"] = speed_u
+	if not is_host():
+		_rpc_report_max_bhop.rpc_id(1, speed_u)
+
+
+@rpc("any_peer", "unreliable")
+func _rpc_report_max_bhop(speed_u: int) -> void:
+	if not is_host():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	var st := ensure_stat_entry(sender_id)
+	if speed_u > int(st.get("max_bhop", 0)):
+		st["max_bhop"] = clampi(speed_u, 0, 2000)
+
+
+# ==============================================================================
+# REAL PING (ms), TEXT CHAT & 3D PROXIMITY VOICE RELAY
+# ==============================================================================
+@rpc("any_peer", "unreliable")
+func _rpc_ping_req(client_ts: int) -> void:
+	if not is_host():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	_rpc_ping_ack.rpc_id(sender_id, client_ts)
+
+
+@rpc("authority", "unreliable")
+func _rpc_ping_ack(client_ts: int) -> void:
+	var rtt := clampi(Time.get_ticks_msec() - client_ts, 1, 999)
+	var my_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else 1
+	player_pings[my_id] = rtt
+	_rpc_report_ping.rpc_id(1, rtt)
+
+
+@rpc("any_peer", "unreliable")
+func _rpc_report_ping(rtt_ms: int) -> void:
+	if not is_host():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	player_pings[sender_id] = clampi(rtt_ms, 1, 999)
+
+
+@rpc("authority", "call_local", "unreliable")
+func _rpc_sync_pings(synced: Dictionary) -> void:
+	player_pings = synced.duplicate()
+	pings_updated.emit()
+
+
+func get_player_ping(pid: int) -> int:
+	return int(player_pings.get(pid, 0))
+
+
+func send_chat_message(text: String) -> void:
+	var clean := text.strip_edges().substr(0, 140)
+	if clean.is_empty():
+		return
+	if multiplayer.multiplayer_peer == null or transport_mode == GameState.TransportMode.SOLO_PRACTICE:
+		chat_message_received.emit(local_player_name, clean, Color(0.55, 0.92, 1.0))
+		return
+	if is_host():
+		_rpc_broadcast_chat.rpc(1, local_player_name, clean)
+	else:
+		_rpc_client_send_chat.rpc_id(1, clean)
+
+
+@rpc("any_peer", "reliable")
+func _rpc_client_send_chat(text: String) -> void:
+	if not is_host():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	var sname: String = str(players.get(sender_id, {}).get("name", "Jugador"))
+	var clean := text.strip_edges().substr(0, 140)
+	if not clean.is_empty():
+		_rpc_broadcast_chat.rpc(sender_id, sname, clean)
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_broadcast_chat(sender_id: int, sender_name: String, text: String) -> void:
+	var role_i: int = int(players.get(sender_id, {}).get("role", 0))
+	var col := Color(1.0, 0.42, 0.48) if role_i == GameState.Role.ENTITY else Color(0.55, 0.92, 1.0)
+	chat_message_received.emit(sender_name, text, col)
+
+
+func send_voice_packet(pcm_bytes: PackedByteArray) -> void:
+	if pcm_bytes.is_empty() or multiplayer.multiplayer_peer == null:
+		return
+	if transport_mode == GameState.TransportMode.NONE or transport_mode == GameState.TransportMode.SOLO_PRACTICE:
+		return
+	if is_host():
+		for other_pid in multiplayer.get_peers():
+			_rpc_host_relay_voice.rpc_id(other_pid, 1, pcm_bytes)
+	else:
+		_rpc_client_send_voice.rpc_id(1, pcm_bytes)
+
+
+@rpc("any_peer", "unreliable")
+func _rpc_client_send_voice(pcm_bytes: PackedByteArray) -> void:
+	if not is_host() or pcm_bytes.is_empty() or pcm_bytes.size() > 8192:
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	voice_packet_received.emit(sender_id, pcm_bytes)
+	for other_pid in multiplayer.get_peers():
+		if other_pid != sender_id:
+			_rpc_host_relay_voice.rpc_id(other_pid, sender_id, pcm_bytes)
+
+
+@rpc("authority", "call_remote", "unreliable")
+func _rpc_host_relay_voice(sender_pid: int, pcm_bytes: PackedByteArray) -> void:
+	if pcm_bytes.is_empty():
+		return
+	voice_packet_received.emit(sender_pid, pcm_bytes)
 
 
 func host_return_to_lobby() -> void:
@@ -542,7 +716,8 @@ func _sync_lobby_state_to_all() -> void:
 		GameState.selected_map_id,
 		GameState.game_mode,
 		GameState.round_duration_seconds,
-		GameState.entity_gaze_mode
+		GameState.entity_gaze_mode,
+		GameState.get_match_options_dict()
 	)
 
 
@@ -555,7 +730,8 @@ func _rpc_receive_lobby_state(
 	synced_map_id: int,
 	synced_game_mode: int = 0,
 	synced_round_duration: int = 90,
-	synced_gaze_mode: int = 0
+	synced_gaze_mode: int = 0,
+	synced_match_opts: Dictionary = {}
 ) -> void:
 	players = synced_players.duplicate(true)
 	GameState.rounds_to_win = synced_rounds_to_win
@@ -565,6 +741,8 @@ func _rpc_receive_lobby_state(
 	GameState.game_mode = synced_game_mode
 	GameState.round_duration_seconds = clampi(synced_round_duration, 15, 300)
 	GameState.entity_gaze_mode = clampi(synced_gaze_mode, 0, 2)
+	if not synced_match_opts.is_empty():
+		GameState.apply_match_options_dict(synced_match_opts)
 	players_updated.emit()
 	settings_updated.emit()
 

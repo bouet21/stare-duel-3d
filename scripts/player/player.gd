@@ -65,6 +65,7 @@ const ENTITY_MELEE_COOLDOWN: float = 0.45
 # STATE
 # ==============================================================================
 var peer_id: int = 1
+var is_ai_bot: bool = false
 var display_name: String = "Jugador"
 var role: int = GameState.Role.SHOOTER
 var shooter_skin_id: int = 0
@@ -78,6 +79,15 @@ var is_gaze_slowed: bool = false
 var is_round_locked: bool = false
 var is_crouched: bool = false
 var flashlight_on: bool = true
+var holding_knife: bool = false
+var _footstep_accum: float = 0.0
+var _ping_cooldown: float = 0.0
+var _ai_think_timer: float = 0.0
+var _ai_wander_dir: Vector3 = Vector3.FORWARD
+var _ai_strafe_sign: float = 1.0
+var _ai_fire_cd: float = 0.0
+var _ai_jump_cd: float = 0.0
+var _footstep_player_3d: AudioStreamPlayer3D = null
 var _swap_lock_timer: float = 0.0
 var _frozen_saved_velocity: Vector3 = Vector3.ZERO
 var _frozen_saved_air_hspeed: float = 0.0
@@ -169,6 +179,16 @@ func _ready() -> void:
 	_kill_sfx_player = AudioStreamPlayer.new()
 	_kill_sfx_player.bus = &"SFX"
 	add_child(_kill_sfx_player)
+	_footstep_player_3d = AudioStreamPlayer3D.new()
+	_footstep_player_3d.name = "Footstep3D"
+	_footstep_player_3d.bus = &"SFX"
+	_footstep_player_3d.max_distance = 32.0
+	_footstep_player_3d.unit_size = 4.0
+	add_child(_footstep_player_3d)
+	if head_hitbox != null:
+		var hcol := head_hitbox.get_node_or_null("HeadCollision") as CollisionShape3D
+		if hcol != null and hcol.shape != null:
+			hcol.shape = hcol.shape.duplicate()
 	claws_viewmodel.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	if collision_shape.shape != null:
 		collision_shape.shape = collision_shape.shape.duplicate()
@@ -282,6 +302,9 @@ func configure_for_round(
 	is_gaze_slowed = false
 	is_crouched = false
 	flashlight_on = true
+	holding_knife = GameState.is_no_shoot_mode()
+	_footstep_accum = 0.0
+	_ping_cooldown = 0.0
 	_swap_lock_timer = 0.0
 	_frozen_saved_velocity = Vector3.ZERO
 	_frozen_saved_air_hspeed = 0.0
@@ -367,6 +390,15 @@ func apply_role_appearance() -> void:
 	var glove_skin := CharacterCatalog.get_glove_skin(glove_skin_id)
 	if _is_local_authority() and pistol_viewmodel != null:
 		pistol_viewmodel.apply_operative_and_glove_style(shooter_skin["sleeve_color"], glove_skin)
+		pistol_viewmodel.set_weapon_mode(GameState.selected_weapon, holding_knife)
+
+	# Big Heads mutator: scale head hitbox & visual head cleanly!
+	var hcol := head_hitbox.get_node_or_null("HeadCollision") as CollisionShape3D
+	if hcol != null and hcol.shape is SphereShape3D:
+		(hcol.shape as SphereShape3D).radius = 0.48 if GameState.mut_big_heads else 0.24
+	if xray_head_mesh != null:
+		var hs := 1.95 if GameState.mut_big_heads else 1.0
+		xray_head_mesh.scale = Vector3(hs, hs, hs)
 
 	if role == GameState.Role.ENTITY:
 		name_label.modulate = Color(1.0, 0.25, 0.3)
@@ -407,11 +439,46 @@ func apply_role_appearance() -> void:
 
 
 func get_pistol_mag_size() -> int:
-	return 1 if GameState.game_mode == GameState.GameMode.ONE_BULLET else PISTOL_MAG_SIZE
+	if GameState.game_mode == GameState.GameMode.ONE_BULLET:
+		return 1
+	return int(GameState.get_weapon_def().get("mag_size", PISTOL_MAG_SIZE))
 
 
 func get_pistol_reload_time() -> float:
-	return 2.8 if GameState.game_mode == GameState.GameMode.ONE_BULLET else PISTOL_RELOAD_TIME
+	if GameState.game_mode == GameState.GameMode.ONE_BULLET:
+		return 2.8
+	return float(GameState.get_weapon_def().get("reload_time", PISTOL_RELOAD_TIME))
+
+
+func _get_map_footstep_sfx() -> String:
+	match GameState.selected_map_id:
+		8: # Fábrica de Madera
+			return "footstep_wood"
+		1, 5, 7, 9: # Warehouse, Neon Rooftops, Springs Lab, Metro
+			return "footstep_metal"
+		_:
+			return "footstep_stone"
+
+
+func _tick_footsteps(delta: float, hspeed: float, on_floor: bool, is_local: bool) -> void:
+	if not is_alive or is_downed or is_crouched or not on_floor or hspeed < 1.8:
+		_footstep_accum = minf(_footstep_accum, 0.12)
+		return
+	if role == GameState.Role.ENTITY and is_frozen:
+		return
+	var step_interval := clampf(2.25 / maxf(hspeed, 1.8), 0.22, 0.48)
+	_footstep_accum += delta
+	if _footstep_accum < step_interval:
+		return
+	_footstep_accum = 0.0
+	var sfx_name := _get_map_footstep_sfx()
+	if is_local:
+		play_local_sfx(sfx_name, -15.5)
+	elif _footstep_player_3d != null:
+		_footstep_player_3d.stream = SfxSynth.get_sound(sfx_name)
+		_footstep_player_3d.volume_db = -6.0 if role == GameState.Role.ENTITY else -8.0
+		_footstep_player_3d.pitch_scale = randf_range(0.88, 1.12)
+		_footstep_player_3d.play()
 
 
 func _update_flashlight_visuals() -> void:
@@ -623,6 +690,8 @@ func set_dead_state() -> void:
 
 
 func _is_local_authority() -> bool:
+	if is_ai_bot:
+		return false
 	return multiplayer != null and multiplayer.has_multiplayer_peer() and is_multiplayer_authority()
 
 
@@ -786,6 +855,23 @@ func _update_spectator_camera(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if multiplayer == null or not multiplayer.has_multiplayer_peer():
 		return
+	# Server-driven AI Bot update (runs ONLY on Host for peer_id in 8000..8999)
+	if is_ai_bot:
+		if NetworkManager.is_host():
+			_tick_ai_bot(delta)
+		else:
+			if _cloak_timer > 0.0:
+				_cloak_timer = maxf(0.0, _cloak_timer - delta)
+				if _cloak_timer <= 0.0:
+					_update_cloak_visibility(false)
+			if _freeze_immune_timer > 0.0:
+				_freeze_immune_timer = maxf(0.0, _freeze_immune_timer - delta)
+			_interpolate_remote(delta)
+			_animate_remote_character(delta)
+			var r_hspd := Vector2(_net_target_vel.x, _net_target_vel.z).length()
+			_tick_footsteps(delta, r_hspd, absf(_net_target_vel.y) < 0.45, false)
+		return
+
 	# Update remote cloak & freeze-immunity timers cleanly on non-authority peers (crucial on Host!)
 	if not _is_local_authority():
 		if _cloak_timer > 0.0:
@@ -796,6 +882,8 @@ func _physics_process(delta: float) -> void:
 			_freeze_immune_timer = maxf(0.0, _freeze_immune_timer - delta)
 		_interpolate_remote(delta)
 		_animate_remote_character(delta)
+		var r_hspd := Vector2(_net_target_vel.x, _net_target_vel.z).length()
+		_tick_footsteps(delta, r_hspd, absf(_net_target_vel.y) < 0.45, false)
 		return
 
 	rotation.y = _view_yaw
@@ -815,9 +903,164 @@ func _physics_process(delta: float) -> void:
 
 	_process_crouch()
 	_process_cs_movement(delta)
+	_tick_footsteps(delta, Vector2(velocity.x, velocity.z).length(), is_on_floor(), true)
 	_process_combat_input()
 	_emit_hud_state()
 	_send_network_state(delta)
+
+
+func _tick_ai_bot(delta: float) -> void:
+	if _cloak_timer > 0.0:
+		_cloak_timer = maxf(0.0, _cloak_timer - delta)
+		if _cloak_timer <= 0.0:
+			_update_cloak_visibility(false)
+	if _freeze_immune_timer > 0.0:
+		_freeze_immune_timer = maxf(0.0, _freeze_immune_timer - delta)
+	if _slow_timer > 0.0:
+		_slow_timer = maxf(0.0, _slow_timer - delta)
+	if _swap_lock_timer > 0.0:
+		_swap_lock_timer = maxf(0.0, _swap_lock_timer - delta)
+	if _ai_fire_cd > 0.0:
+		_ai_fire_cd = maxf(0.0, _ai_fire_cd - delta)
+	if _ai_jump_cd > 0.0:
+		_ai_jump_cd = maxf(0.0, _ai_jump_cd - delta)
+
+	if not is_alive or is_round_locked or is_downed or _swap_lock_timer > 0.0 or (role == GameState.Role.ENTITY and is_frozen):
+		velocity = Vector3.ZERO
+		if is_alive:
+			move_and_slide()
+		_net_target_pos = global_position
+		_net_target_vel = Vector3.ZERO
+		_animate_remote_character(delta)
+		_broadcast_bot_transform(delta)
+		return
+
+	var sp: Dictionary = match_controller.get("spawned_players") if match_controller != null else {}
+	var nearest_enemy: PlayerController = null
+	var nearest_enemy_d: float = INF
+	var nearest_entity: PlayerController = null
+	var nearest_entity_d: float = INF
+	for pid_v in sp.keys():
+		var pid: int = int(pid_v)
+		if pid == peer_id:
+			continue
+		var cand := sp[pid] as PlayerController
+		if cand == null or not cand.is_alive or cand.is_downed:
+			continue
+		var d := global_position.distance_to(cand.get_authoritative_position())
+		if cand.role == GameState.Role.ENTITY and d < nearest_entity_d:
+			nearest_entity_d = d
+			nearest_entity = cand
+		if role == GameState.Role.ENTITY and cand.role == GameState.Role.SHOOTER and d < nearest_enemy_d:
+			nearest_enemy_d = d
+			nearest_enemy = cand
+		elif role == GameState.Role.SHOOTER and cand.role == GameState.Role.SHOOTER and not GameState.is_no_shoot_mode() and GameState.game_mode != GameState.GameMode.COOP_BEACONS and d < nearest_enemy_d:
+			nearest_enemy_d = d
+			nearest_enemy = cand
+
+	_ai_think_timer -= delta
+	if _ai_think_timer <= 0.0:
+		_ai_think_timer = randf_range(0.55, 1.25)
+		_ai_strafe_sign = -_ai_strafe_sign if randf() < 0.45 else _ai_strafe_sign
+		var rand_ang := randf() * TAU
+		_ai_wander_dir = Vector3(cos(rand_ang), 0.0, sin(rand_ang))
+
+	var desired_move := _ai_wander_dir
+	var look_target := global_position + desired_move * 6.0 + Vector3(0.0, 1.3, 0.0)
+
+	if role == GameState.Role.ENTITY:
+		if nearest_enemy != null:
+			var tpos := nearest_enemy.get_authoritative_position()
+			var to_t := tpos - global_position
+			to_t.y = 0.0
+			if to_t.length_squared() > 0.01:
+				desired_move = to_t.normalized()
+			look_target = tpos + Vector3(0.0, 1.15, 0.0)
+			if nearest_enemy_d <= 2.35 and _ai_fire_cd <= 0.0 and match_controller != null:
+				_ai_fire_cd = ENTITY_MELEE_COOLDOWN + 0.15
+				var eye := global_position + Vector3(0.0, STAND_EYE_Y, 0.0)
+				match_controller.host_execute_bot_melee(peer_id, eye, (look_target - eye).normalized())
+	else:
+		# Runner / Shooter AI: flee from Entity, glance at Entity to freeze/slow it, shoot rival Shooters!
+		if nearest_entity != null and nearest_entity_d < 22.0:
+			var epos := nearest_entity.get_authoritative_position()
+			var away := global_position - epos
+			away.y = 0.0
+			if away.length_squared() > 0.01:
+				var side := Vector3(-away.z, 0.0, away.x).normalized() * _ai_strafe_sign * 0.45
+				desired_move = (away.normalized() + side).normalized()
+			look_target = epos + Vector3(0.0, 1.25, 0.0)
+		elif nearest_enemy != null:
+			var rpos := nearest_enemy.get_authoritative_position()
+			var to_r := rpos - global_position
+			to_r.y = 0.0
+			if to_r.length_squared() > 0.01:
+				var side := Vector3(-to_r.z, 0.0, to_r.x).normalized() * _ai_strafe_sign
+				desired_move = (to_r.normalized() * (0.6 if nearest_enemy_d > 14.0 else -0.3) + side * 0.85).normalized()
+			look_target = rpos + Vector3(0.0, 1.25, 0.0)
+			if _ai_fire_cd <= 0.0 and nearest_enemy_d < 36.0 and match_controller != null:
+				var eye := global_position + Vector3(0.0, STAND_EYE_Y, 0.0)
+				var sdir := (look_target - eye).normalized()
+				var sp_st := get_world_3d().direct_space_state
+				if sp_st != null and sp_st.intersect_ray(PhysicsRayQueryParameters3D.create(eye, look_target, 1)).is_empty():
+					var wdef := GameState.get_weapon_def()
+					_ai_fire_cd = float(wdef.get("fire_cd", 0.25)) + randf_range(0.28, 0.55)
+					var aim_jitter := Vector3(randf_range(-0.045, 0.045), randf_range(-0.035, 0.035), randf_range(-0.045, 0.045))
+					match_controller.host_execute_bot_fire(peer_id, eye, (sdir + aim_jitter).normalized())
+
+	# Simple obstacle avoidance & auto-jump
+	var space := get_world_3d().direct_space_state
+	if space != null and desired_move.length_squared() > 0.01:
+		var chest := global_position + Vector3(0.0, 0.7, 0.0)
+		if not space.intersect_ray(PhysicsRayQueryParameters3D.create(chest, chest + desired_move * 1.45, 1)).is_empty():
+			if is_on_floor() and _ai_jump_cd <= 0.0:
+				velocity.y = JUMP_VELOCITY
+				_ai_jump_cd = 0.7
+			var right_v := Vector3(-desired_move.z, 0.0, desired_move.x) * _ai_strafe_sign
+			desired_move = (desired_move * 0.25 + right_v).normalized()
+
+	var is_tag := GameState.is_chase_speed_mode()
+	var spd := (TAG_RUN_SPEED if is_tag else (MAX_RUN_SPEED_ENTITY * 0.86 if role == GameState.Role.ENTITY else MAX_RUN_SPEED_SHOOTER))
+	if GameState.mut_hyper_speed:
+		spd *= 1.35
+	if _slow_timer > 0.0:
+		spd *= 0.60
+	if role == GameState.Role.ENTITY and is_gaze_slowed:
+		spd = maxf(2.0, spd - GameState.ENTITY_GAZE_SLOW_MPS)
+
+	var grav := GRAVITY * (0.55 if GameState.mut_low_gravity else 1.0)
+	if not is_on_floor():
+		velocity.y -= grav * delta
+	velocity.x = lerpf(velocity.x, desired_move.x * spd, minf(delta * 9.0, 1.0))
+	velocity.z = lerpf(velocity.z, desired_move.z * spd, minf(delta * 9.0, 1.0))
+	move_and_slide()
+
+	var look_v := look_target - (global_position + Vector3(0.0, STAND_EYE_Y, 0.0))
+	var horiz_d := Vector2(look_v.x, look_v.z).length()
+	if horiz_d > 0.05:
+		var tyaw := atan2(-look_v.x, -look_v.z)
+		_view_yaw = lerp_angle(_view_yaw, tyaw, minf(delta * 10.0, 1.0))
+		_view_pitch = clampf(atan2(look_v.y, horiz_d), deg_to_rad(-65.0), deg_to_rad(65.0))
+	rotation.y = _view_yaw
+	head_pivot.rotation.x = _view_pitch
+
+	_net_target_pos = global_position
+	_net_target_vel = velocity
+	_net_target_yaw = _view_yaw
+	_net_target_pitch = _view_pitch
+	_animate_remote_character(delta)
+	_tick_footsteps(delta, Vector2(velocity.x, velocity.z).length(), is_on_floor(), false)
+	_broadcast_bot_transform(delta)
+
+
+func _broadcast_bot_transform(delta: float) -> void:
+	if multiplayer.multiplayer_peer == null or multiplayer.get_peers().is_empty():
+		return
+	_net_sync_accum += delta
+	if _net_sync_accum < (1.0 / 30.0):
+		return
+	_net_sync_accum = 0.0
+	_rpc_host_relay_transform.rpc(global_position, velocity, _view_yaw, _view_pitch, is_crouched, _net_teleport_epoch)
 
 
 func _update_timers(delta: float) -> void:
@@ -827,6 +1070,8 @@ func _update_timers(delta: float) -> void:
 		_unfreeze_friction_grace = maxf(0.0, _unfreeze_friction_grace - delta)
 	if _fire_cooldown > 0.0:
 		_fire_cooldown = maxf(0.0, _fire_cooldown - delta)
+	if _ping_cooldown > 0.0:
+		_ping_cooldown = maxf(0.0, _ping_cooldown - delta)
 	if _jump_buffer > 0.0:
 		_jump_buffer = maxf(0.0, _jump_buffer - delta)
 	if _walljump_cooldown > 0.0:
@@ -912,8 +1157,12 @@ func _process_cs_movement(delta: float) -> void:
 		max_run_speed = CROUCH_SPEED
 	var max_bhop_speed := TAG_BHOP_SPEED if is_tag else (MAX_BHOP_SPEED_ENTITY if role == GameState.Role.ENTITY else MAX_BHOP_SPEED_SHOOTER)
 
-	# Apply active ability buffs / debuffs cleanly
+	# Apply active ability buffs / debuffs + Host mutators + CS2 knife-out speed bonus cleanly
 	var spd_mult := 1.0
+	if GameState.mut_hyper_speed:
+		spd_mult *= 1.35
+	if role == GameState.Role.SHOOTER and holding_knife and not is_crouched:
+		spd_mult *= 1.10
 	if _speed_boost_timer > 0.0:
 		spd_mult *= _speed_boost_mult
 	if _slow_timer > 0.0:
@@ -964,7 +1213,7 @@ func _process_cs_movement(delta: float) -> void:
 				velocity.y = maxf(velocity.y, JUMP_VELOCITY * 1.08)
 				play_local_sfx("ability_jump", -4.0)
 			else:
-				var grav := GRAVITY * (0.45 if _low_grav_timer > 0.0 else 1.0)
+				var grav := GRAVITY * (0.45 if _low_grav_timer > 0.0 else (0.55 if GameState.mut_low_gravity else 1.0))
 				velocity.y -= grav * delta
 			_apply_air_accelerate(wish_dir, max_run_speed, delta)
 
@@ -1161,7 +1410,12 @@ func _process_combat_input() -> void:
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		return
 
-	# Active Character Ability [E / Q] (available in all modes; blocked while Entity is frozen)
+	# 3D Tactical Ping [Z / Middle Click / R3]
+	if Input.is_action_just_pressed(&"ping_3d") and _ping_cooldown <= 0.0 and match_controller != null:
+		_ping_cooldown = 1.2
+		_cast_tactical_ping()
+
+	# Active Character Ability [E / Q / RB / Y] (available in all modes; blocked while Entity is frozen)
 	if Input.is_action_just_pressed(&"use_ability") and _ability_cooldown <= 0.0:
 		if not (role == GameState.Role.ENTITY and is_frozen):
 			_trigger_character_ability()
@@ -1171,6 +1425,34 @@ func _process_combat_input() -> void:
 		if Input.is_action_just_pressed(&"toggle_flashlight"):
 			_set_local_flashlight(not flashlight_on)
 			play_local_sfx("walljump", -9.0)
+
+		# CS2 Weapon Slot Switching [1 = Primary Weapon, 2 = Tactical Knife] & [F = Inspect!]
+		if Input.is_action_just_pressed(&"weapon_primary") and not GameState.is_no_shoot_mode() and holding_knife:
+			holding_knife = false
+			is_reloading = false
+			if pistol_viewmodel != null:
+				pistol_viewmodel.set_weapon_mode(GameState.selected_weapon, false)
+			play_local_sfx("walljump", -8.0)
+		elif Input.is_action_just_pressed(&"weapon_knife") and not holding_knife:
+			holding_knife = true
+			is_reloading = false
+			if pistol_viewmodel != null:
+				pistol_viewmodel.set_weapon_mode(GameState.selected_weapon, true)
+			play_local_sfx("knife_draw", -4.0)
+
+		if Input.is_action_just_pressed(&"inspect_weapon") and pistol_viewmodel != null:
+			pistol_viewmodel.trigger_inspect()
+			if holding_knife:
+				play_local_sfx("knife_draw", -6.0)
+
+		if holding_knife:
+			if Input.is_action_just_pressed(&"fire") and _fire_cooldown <= 0.0:
+				_fire_cooldown = 0.45
+				if pistol_viewmodel != null:
+					pistol_viewmodel.trigger_knife_slash()
+				play_local_sfx("knife_slash", -3.0)
+				GameState.rumble_gamepad(0.25, 0.15, 0.07)
+			return
 
 		# In Pilla-Pilla & Patata Caliente, Runners do not shoot — pure parkour, abilities & gaze-freeze!
 		if GameState.is_no_shoot_mode():
@@ -1207,7 +1489,7 @@ func get_current_ability_info() -> Dictionary:
 func _trigger_character_ability() -> void:
 	var info := get_current_ability_info()
 	var ab_id: String = str(info["id"])
-	_ability_max_cooldown = float(info["cd"])
+	_ability_max_cooldown = float(info["cd"]) * (0.5 if GameState.mut_fast_abilities else 1.0)
 	_ability_cooldown = _ability_max_cooldown
 	GameState.rumble_gamepad(0.38, 0.30, 0.10)
 
@@ -1489,29 +1771,59 @@ func get_current_spread_radians() -> float:
 	return base + move_penalty + air_penalty + _recoil_bloom
 
 
-func _fire_pistol() -> void:
-	ammo -= 1
-	_fire_cooldown = PISTOL_FIRE_COOLDOWN
+func _cast_tactical_ping() -> void:
+	var space := get_world_3d().direct_space_state
+	if space == null or match_controller == null:
+		return
+	var start_p := camera.global_position
+	var dir := -camera.global_transform.basis.z
+	var end_p := start_p + dir * 95.0
+	var q := PhysicsRayQueryParameters3D.create(start_p, end_p, 1 | 2)
+	q.exclude = [get_rid()]
+	var hit := space.intersect_ray(q)
+	if hit.is_empty():
+		return
+	var ping_pos: Vector3 = hit["position"]
+	var ping_kind := "spot"
+	var col_node := hit["collider"] as Node
+	if col_node is PlayerController and (col_node as PlayerController).role == GameState.Role.ENTITY:
+		ping_kind = "entity"
+	match_controller.request_spawn_ping.rpc_id(1, ping_pos, ping_kind)
 
-	var spread := get_current_spread_radians()
+
+func _fire_pistol() -> void:
+	var wdef := GameState.get_weapon_def()
+	ammo -= 1
+	_fire_cooldown = float(wdef.get("fire_cd", PISTOL_FIRE_COOLDOWN))
+
+	var spread := get_current_spread_radians() * float(wdef.get("spread_mult", 1.0))
+	var pellets: int = int(wdef.get("pellets", 1))
 	var forward := -camera.global_transform.basis.z
 	var right := camera.global_transform.basis.x
 	var up := camera.global_transform.basis.y
-	var rand_angle := randf() * TAU
-	var rand_radius := randf() * spread
-	var shot_dir := (forward + right * (cos(rand_angle) * rand_radius) + up * (sin(rand_angle) * rand_radius)).normalized()
+	var shot_dirs: Array[Vector3] = []
+	for _pi in range(pellets):
+		var rand_angle := randf() * TAU
+		var rand_radius := randf() * spread
+		var sdir := (forward + right * (cos(rand_angle) * rand_radius) + up * (sin(rand_angle) * rand_radius)).normalized()
+		shot_dirs.append(sdir)
 
-	_recoil_bloom = minf(_recoil_bloom + 0.018, 0.06)
-	_view_pitch = clampf(_view_pitch + deg_to_rad(1.15), deg_to_rad(-88.0), deg_to_rad(88.0))
+	var recoil_deg := float(wdef.get("recoil_deg", 1.15))
+	_recoil_bloom = minf(_recoil_bloom + 0.018 * clampf(recoil_deg / 1.15, 1.0, 2.4), 0.085)
+	_view_pitch = clampf(_view_pitch + deg_to_rad(recoil_deg), deg_to_rad(-88.0), deg_to_rad(88.0))
 	head_pivot.rotation = Vector3(_view_pitch, _view_yaw, _cam_roll)
 
 	var vfx_node: Node = match_controller.get_node_or_null("Vfx") if match_controller != null else get_parent()
 	pistol_viewmodel.trigger_fire_effect(vfx_node, ammo <= 0)
-	play_local_sfx("pistol", -2.5)
-	GameState.rumble_gamepad(0.32, 0.18, 0.065)
+	var sfx_name := str(wdef.get("sfx", "pistol"))
+	play_local_sfx(sfx_name, -2.5)
+	var r_str := 0.55 if pellets > 1 else (0.48 if recoil_deg > 2.0 else 0.32)
+	GameState.rumble_gamepad(r_str, r_str * 0.65, 0.09 if r_str > 0.4 else 0.065)
 
 	if match_controller != null:
-		match_controller.request_shooter_fire.rpc_id(1, camera.global_position, shot_dir, pistol_viewmodel.get_muzzle_world_position())
+		var muzzle := pistol_viewmodel.get_muzzle_world_position()
+		for sdir in shot_dirs:
+			match_controller.request_shooter_fire.rpc_id(1, camera.global_position, sdir, muzzle)
 
 
 func _perform_entity_melee() -> void:
@@ -1597,7 +1909,12 @@ func _emit_hud_state() -> void:
 	_hud_state_dict["is_frozen"] = is_frozen
 	_hud_state_dict["is_gaze_slowed"] = is_gaze_slowed
 	_hud_state_dict["flashlight_on"] = flashlight_on
+	var speed_u_now := int(round(hspeed * GameState.SPEED_DISPLAY_MULTIPLIER))
+	if is_alive and speed_u_now > 260:
+		NetworkManager.report_local_max_bhop(speed_u_now)
 	_hud_state_dict["ammo"] = ammo
+	_hud_state_dict["holding_knife"] = holding_knife
+	_hud_state_dict["weapon_name"] = "CUCHILLO" if holding_knife else str(GameState.get_weapon_def()["name"])
 	_hud_state_dict["mag_size"] = get_pistol_mag_size()
 	_hud_state_dict["is_reloading"] = is_reloading
 	_hud_state_dict["speed_units"] = int(round(hspeed * GameState.SPEED_DISPLAY_MULTIPLIER))
@@ -1621,7 +1938,7 @@ func _emit_hud_state() -> void:
 # NETWORK STATE SYNC (EXPLICIT HOST-RELAYED SO 3+ CLIENTS ALWAYS SYNC ON STEAM & LAN)
 # ==============================================================================
 func get_authoritative_position() -> Vector3:
-	if _is_local_authority() or peer_id >= 9000:
+	if _is_local_authority() or peer_id >= 9000 or (is_ai_bot and NetworkManager.is_host()):
 		return global_position
 	return _net_target_pos
 

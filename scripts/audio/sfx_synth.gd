@@ -23,7 +23,7 @@ static func has_custom_reload() -> bool:
 
 
 static func prewarm_all() -> void:
-	for sname in ["pistol", "pistol_distant", "reload_start", "reload_finish", "hit", "headshot", "kill", "ricochet", "wall_impact", "melee", "freeze", "walljump", "walljump_strafe", "ability_dash", "ability_jump", "ability_cloak", "ability_pulse", "ability_blink", "spring_bounce"]:
+	for sname in ["pistol", "pistol_distant", "deagle", "shotgun", "knife_slash", "knife_draw", "ping_chime", "footstep_stone", "footstep_wood", "footstep_metal", "reload_start", "reload_finish", "hit", "headshot", "kill", "ricochet", "wall_impact", "melee", "freeze", "walljump", "walljump_strafe", "ability_dash", "ability_jump", "ability_cloak", "ability_pulse", "ability_blink", "spring_bounce"]:
 		get_sound(sname)
 
 
@@ -91,6 +91,22 @@ static func get_sound(sound_name: String) -> AudioStream:
 			stream = _gen_ability_blink()
 		"spring_bounce":
 			stream = _gen_spring_bounce()
+		"deagle":
+			stream = _gen_deagle()
+		"shotgun":
+			stream = _gen_shotgun()
+		"knife_slash":
+			stream = _gen_knife_slash()
+		"knife_draw":
+			stream = _gen_knife_draw()
+		"ping_chime":
+			stream = _gen_ping_chime()
+		"footstep_stone":
+			stream = _gen_footstep(0)
+		"footstep_wood":
+			stream = _gen_footstep(1)
+		"footstep_metal":
+			stream = _gen_footstep(2)
 		_:
 			stream = _gen_hit_marker()
 
@@ -519,4 +535,113 @@ static func _gen_spring_bounce() -> AudioStreamWAV:
 		var piston := sin(TAU * maxf(55.0, 210.0 - t * 650.0) * t) * exp(-t * 28.0) * 0.55
 		var air := lp * sin(minf(t / dur, 1.0) * PI) * 0.35
 		samples[i] = (coil * env + piston + air) * 0.88
+	return _make_wav(samples)
+
+
+static func _gen_deagle() -> AudioStreamWAV:
+	# Heavy .50 AE Desert Eagle cannon crack + metallic bass tail
+	var dur := 0.38
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5050
+	var lp: float = 0.0
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var w := rng.randf_range(-1.0, 1.0)
+		lp += clampf(0.45 * exp(-t * 18.0) + 0.05, 0.03, 0.6) * (w - lp)
+		var punch := sin(TAU * maxf(52.0, 195.0 - t * 620.0) * t) * exp(-t * 22.0) * 1.45
+		var crack := w * exp(-t * 48.0) * 1.25
+		var tail := lp * exp(-t * 10.5) * 1.1
+		samples[i] = (punch + crack + tail) * 0.92
+	return _make_wav(samples)
+
+
+static func _gen_shotgun() -> AudioStreamWAV:
+	# Deep booming sawed-off shotgun blast + shell echo
+	var dur := 0.44
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 8701
+	var lp: float = 0.0
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var w := rng.randf_range(-1.0, 1.0)
+		lp += 0.14 * (w - lp)
+		var boom := sin(TAU * maxf(42.0, 140.0 - t * 420.0) * t) * exp(-t * 14.0) * 1.6
+		var blast := w * exp(-t * 26.0) * 1.15
+		var rumble := lp * exp(-t * 7.8) * 1.3
+		samples[i] = (boom + blast + rumble) * 0.95
+	return _make_wav(samples)
+
+
+static func _gen_knife_slash() -> AudioStreamWAV:
+	var dur := 0.18
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3133
+	var hp_prev: float = 0.0
+	var hp_out: float = 0.0
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var w := rng.randf_range(-1.0, 1.0)
+		hp_out = 0.72 * (hp_out + w - hp_prev)
+		hp_prev = w
+		var env := sin(minf(t / dur, 1.0) * PI) * exp(-t * 11.0)
+		var blade := sin(TAU * (1200.0 + t * 2400.0) * t) * exp(-t * 26.0) * 0.25
+		samples[i] = (hp_out * 0.85 + blade) * env * 0.9
+	return _make_wav(samples)
+
+
+static func _gen_knife_draw() -> AudioStreamWAV:
+	var dur := 0.16
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 22.0)
+		var shing := sin(TAU * (1850.0 + t * 3400.0) * t) * 0.45 + sin(TAU * 3650.0 * t) * 0.25
+		samples[i] = shing * env * 0.65
+	return _make_wav(samples)
+
+
+static func _gen_ping_chime() -> AudioStreamWAV:
+	var dur := 0.22
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 18.0)
+		var p1 := sin(TAU * 1320.0 * t) * 0.55
+		var p2 := sin(TAU * 1980.0 * t) * exp(-maxf(0.0, t - 0.045) * 20.0) * (0.45 if t >= 0.045 else 0.0)
+		samples[i] = (p1 + p2) * env * 0.75
+	return _make_wav(samples)
+
+
+static func _gen_footstep(surface_kind: int) -> AudioStreamWAV:
+	# Subtle, directional 3D footstep (0 = stone/concrete, 1 = wood, 2 = metal)
+	var dur := 0.11
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 6100 + surface_kind * 37
+	var lp: float = 0.0
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var w := rng.randf_range(-1.0, 1.0)
+		var alpha := 0.18 if surface_kind == 0 else (0.12 if surface_kind == 1 else 0.34)
+		lp += alpha * (w - lp)
+		var env := exp(-t * 36.0) * (1.0 - exp(-t * 950.0))
+		var body_f := 115.0 if surface_kind == 0 else (165.0 if surface_kind == 1 else 420.0)
+		var thud := sin(TAU * body_f * t) * exp(-t * 48.0) * (0.45 if surface_kind != 2 else 0.35)
+		var clank := sin(TAU * 980.0 * t) * exp(-t * 55.0) * (0.28 if surface_kind == 2 else 0.0)
+		samples[i] = (lp * 1.15 + thud + clank) * env * 0.72
 	return _make_wav(samples)

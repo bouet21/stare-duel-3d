@@ -9,6 +9,30 @@ extends Control
 const LobbyStage3DScript := preload("res://scripts/ui/lobby_stage_3d.gd")
 const LOBBY_MUSIC_PATH: String = "res://assets/audio/Azure_Tide.mp3"
 
+
+class CrosshairPreviewBox extends Control:
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.06, 0.08, 0.11, 0.96), true)
+		var grid_col := Color(0.16, 0.22, 0.30, 0.35)
+		for x in range(16, int(size.x), 16):
+			draw_line(Vector2(x, 0), Vector2(x, size.y), grid_col, 1.0)
+		for y in range(16, int(size.y), 16):
+			draw_line(Vector2(0, y), Vector2(size.x, y), grid_col, 1.0)
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.24, 0.36, 0.50, 0.8), false, 1.5)
+		var c := size * 0.5
+		var gap := GameState.crosshair_gap
+		var length := GameState.crosshair_size
+		var thick := GameState.crosshair_thickness
+		var col := GameState.get_crosshair_color()
+		for dir in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]:
+			var p1: Vector2 = c + dir * gap
+			var p2: Vector2 = c + dir * (gap + length)
+			draw_line(p1, p2, Color(0, 0, 0, 0.85), thick + 2.0)
+			draw_line(p1, p2, col, thick)
+		if GameState.crosshair_dot:
+			draw_circle(c, maxf(1.5, thick * 0.75) + 0.9, Color(0, 0, 0, 0.85))
+			draw_circle(c, maxf(1.5, thick * 0.75), col)
+
 var _stage_3d: SubViewportContainer
 var _lobby_music_player: AudioStreamPlayer
 var _active_page: int = 0 # 0 = JUGAR, 1 = TAQUILLA, 2 = MULTIJUGADOR
@@ -44,6 +68,15 @@ var _gaze_mode_opt: OptionButton
 var _entity_mode_opt: OptionButton
 var _entity_player_opt: OptionButton
 var _entity_player_row: HBoxContainer
+var _advanced_rules_btn: Button
+var _rules_overlay: ColorRect
+var _weapon_choice_opt: OptionButton
+var _entity_count_opt: OptionButton
+var _bot_fill_spin: SpinBox
+var _mut_grav_chk: CheckButton
+var _mut_speed_chk: CheckButton
+var _mut_ab_chk: CheckButton
+var _mut_heads_chk: CheckButton
 var _hero_play_btn: Button
 var _debug_btn: Button
 var _solo_secondary_btn: Button
@@ -88,6 +121,17 @@ var _pad_dz_slider: HSlider
 var _pad_dz_lbl: Label
 var _pad_inv_chk: CheckButton
 var _pad_vib_chk: CheckButton
+var _xhair_preview: CrosshairPreviewBox
+var _xhair_color_opt: OptionButton
+var _xhair_size_slider: HSlider
+var _xhair_thick_slider: HSlider
+var _xhair_gap_slider: HSlider
+var _xhair_dot_chk: CheckButton
+var _xhair_dyn_chk: CheckButton
+var _voice_mode_opt: OptionButton
+var _voice_prox_chk: CheckButton
+var _voice_vol_slider: HSlider
+var _voice_vol_lbl: Label
 var _video_sync_cb: Callable
 var _audio_sync_cb: Callable
 var _controls_sync_cb: Callable
@@ -419,6 +463,9 @@ func _build_ui() -> void:
 	# Settings Modal
 	_build_settings_modal()
 
+	# Advanced Match Rules, Weapons, Bots & Mutators Modal
+	_build_rules_modal()
+
 	# In-Game Steam Friends Invite Modal & Incoming Invite Accept Dialog
 	_build_steam_invite_modal()
 
@@ -445,7 +492,7 @@ func _build_play_page(parent: Control) -> void:
 	lv.add_theme_constant_override("separation", 9)
 	left_card.add_child(lv)
 
-	var roster_hdr := UiTheme.make_section_header("ESCUADRÓN · 1 / 3", UiTheme.COL_AMBER)
+	var roster_hdr := UiTheme.make_section_header("ESCUADRÓN · 1 / 6", UiTheme.COL_AMBER)
 	_players_header_lbl = roster_hdr.get_child(1) as Label
 	lv.add_child(roster_hdr)
 
@@ -469,10 +516,15 @@ func _build_play_page(parent: Control) -> void:
 	)
 	name_row.add_child(_name_edit)
 
+	var sq_scroll := ScrollContainer.new()
+	sq_scroll.custom_minimum_size = Vector2(0, 146)
+	sq_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lv.add_child(sq_scroll)
+
 	_players_list_vbox = VBoxContainer.new()
-	_players_list_vbox.custom_minimum_size = Vector2(0, 126)
-	_players_list_vbox.add_theme_constant_override("separation", 6)
-	lv.add_child(_players_list_vbox)
+	_players_list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_players_list_vbox.add_theme_constant_override("separation", 4)
+	sq_scroll.add_child(_players_list_vbox)
 
 	var squad_btns := HBoxContainer.new()
 	squad_btns.add_theme_constant_override("separation", 6)
@@ -695,6 +747,17 @@ func _build_play_page(parent: Control) -> void:
 	UiTheme.style_input(_entity_player_opt)
 	_entity_player_opt.item_selected.connect(_on_host_setting_changed)
 	_entity_player_row.add_child(_entity_player_opt)
+
+	# Weapons, 1-2 Entities, AI Bots & Mutators Modal Button
+	_advanced_rules_btn = Button.new()
+	_advanced_rules_btn.text = "⚙ ARMAS, BOTS Y MUTADORES"
+	_advanced_rules_btn.custom_minimum_size = Vector2(0, 32)
+	UiTheme.style_button(_advanced_rules_btn, "accent", 11)
+	_advanced_rules_btn.pressed.connect(func() -> void:
+		_sync_rules_modal_ui()
+		_rules_overlay.visible = true
+	)
+	rv.add_child(_advanced_rules_btn)
 
 	# Secondary quick buttons (Debug Lab | Práctica Rápida)
 	var quick_row := HBoxContainer.new()
@@ -1093,6 +1156,11 @@ func _build_settings_modal() -> void:
 	tab_pad_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_pad_btn.custom_minimum_size = Vector2(0, 34)
 	tabs.add_child(tab_pad_btn)
+	var tab_xv_btn := Button.new()
+	tab_xv_btn.text = "🎯 MIRILLA Y VOZ"
+	tab_xv_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_xv_btn.custom_minimum_size = Vector2(0, 34)
+	tabs.add_child(tab_xv_btn)
 
 	mv.add_child(UiTheme.make_divider())
 
@@ -1298,18 +1366,218 @@ func _build_settings_modal() -> void:
 		v_l.add_theme_color_override("font_color", UiTheme.COL_TEXT_MAIN)
 		r_box.add_child(v_l)
 
+	# TAB 4: CROSSHAIR EDITOR & 3D VOICE CHAT
+	var xv_box := VBoxContainer.new()
+	xv_box.add_theme_constant_override("separation", 9)
+	xv_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	xv_box.visible = false
+	mv.add_child(xv_box)
+
+	xv_box.add_child(UiTheme.make_section_header("EDITOR DE MIRILLA (ESTILO CS2)", UiTheme.COL_CYAN))
+
+	var xh_top := HBoxContainer.new()
+	xh_top.add_theme_constant_override("separation", 14)
+	xv_box.add_child(xh_top)
+
+	_xhair_preview = CrosshairPreviewBox.new()
+	_xhair_preview.custom_minimum_size = Vector2(150, 128)
+	xh_top.add_child(_xhair_preview)
+
+	var xh_ctrls := VBoxContainer.new()
+	xh_ctrls.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	xh_ctrls.add_theme_constant_override("separation", 6)
+	xh_top.add_child(xh_ctrls)
+
+	var xc_row := HBoxContainer.new()
+	xh_ctrls.add_child(xc_row)
+	var xc_l := Label.new()
+	xc_l.text = "Color:"
+	xc_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	xc_l.add_theme_font_size_override("font_size", 12)
+	xc_row.add_child(xc_l)
+	_xhair_color_opt = OptionButton.new()
+	_xhair_color_opt.custom_minimum_size = Vector2(180, 28)
+	UiTheme.style_input(_xhair_color_opt)
+	for ci in range(GameState.CROSSHAIR_COLORS.size()):
+		_xhair_color_opt.add_item(str(GameState.CROSSHAIR_COLORS[ci]["name"]), ci)
+	_xhair_color_opt.selected = clampi(GameState.crosshair_color_idx, 0, GameState.CROSSHAIR_COLORS.size() - 1)
+	_xhair_color_opt.item_selected.connect(func(idx: int) -> void:
+		GameState.crosshair_color_idx = idx
+		GameState.crosshair_settings_changed.emit()
+		GameState.save_user_settings()
+		_xhair_preview.queue_redraw()
+	)
+	xc_row.add_child(_xhair_color_opt)
+
+	var xs_row := HBoxContainer.new()
+	xh_ctrls.add_child(xs_row)
+	var xs_l := Label.new()
+	xs_l.text = "Tamaño:"
+	xs_l.custom_minimum_size = Vector2(72, 0)
+	xs_l.add_theme_font_size_override("font_size", 12)
+	xs_row.add_child(xs_l)
+	_xhair_size_slider = HSlider.new()
+	_xhair_size_slider.min_value = 3.0
+	_xhair_size_slider.max_value = 20.0
+	_xhair_size_slider.step = 1.0
+	_xhair_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xhair_size_slider.value = GameState.crosshair_size
+	_xhair_size_slider.value_changed.connect(func(v: float) -> void:
+		GameState.crosshair_size = v
+		GameState.crosshair_settings_changed.emit()
+		GameState.save_user_settings()
+		_xhair_preview.queue_redraw()
+	)
+	xs_row.add_child(_xhair_size_slider)
+
+	var xt_row := HBoxContainer.new()
+	xh_ctrls.add_child(xt_row)
+	var xt_l := Label.new()
+	xt_l.text = "Grosor:"
+	xt_l.custom_minimum_size = Vector2(72, 0)
+	xt_l.add_theme_font_size_override("font_size", 12)
+	xt_row.add_child(xt_l)
+	_xhair_thick_slider = HSlider.new()
+	_xhair_thick_slider.min_value = 1.0
+	_xhair_thick_slider.max_value = 5.0
+	_xhair_thick_slider.step = 0.2
+	_xhair_thick_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xhair_thick_slider.value = GameState.crosshair_thickness
+	_xhair_thick_slider.value_changed.connect(func(v: float) -> void:
+		GameState.crosshair_thickness = v
+		GameState.crosshair_settings_changed.emit()
+		GameState.save_user_settings()
+		_xhair_preview.queue_redraw()
+	)
+	xt_row.add_child(_xhair_thick_slider)
+
+	var xg_row := HBoxContainer.new()
+	xh_ctrls.add_child(xg_row)
+	var xg_l := Label.new()
+	xg_l.text = "Hueco:"
+	xg_l.custom_minimum_size = Vector2(72, 0)
+	xg_l.add_theme_font_size_override("font_size", 12)
+	xg_row.add_child(xg_l)
+	_xhair_gap_slider = HSlider.new()
+	_xhair_gap_slider.min_value = 0.0
+	_xhair_gap_slider.max_value = 16.0
+	_xhair_gap_slider.step = 0.5
+	_xhair_gap_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xhair_gap_slider.value = GameState.crosshair_gap
+	_xhair_gap_slider.value_changed.connect(func(v: float) -> void:
+		GameState.crosshair_gap = v
+		GameState.crosshair_settings_changed.emit()
+		GameState.save_user_settings()
+		_xhair_preview.queue_redraw()
+	)
+	xg_row.add_child(_xhair_gap_slider)
+
+	var x_togs := HBoxContainer.new()
+	x_togs.add_theme_constant_override("separation", 14)
+	xv_box.add_child(x_togs)
+	_xhair_dot_chk = CheckButton.new()
+	_xhair_dot_chk.text = "Punto central"
+	_xhair_dot_chk.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xhair_dot_chk.button_pressed = GameState.crosshair_dot
+	_xhair_dot_chk.add_theme_font_size_override("font_size", 12)
+	_xhair_dot_chk.toggled.connect(func(on: bool) -> void:
+		GameState.crosshair_dot = on
+		GameState.crosshair_settings_changed.emit()
+		GameState.save_user_settings()
+		_xhair_preview.queue_redraw()
+	)
+	x_togs.add_child(_xhair_dot_chk)
+
+	_xhair_dyn_chk = CheckButton.new()
+	_xhair_dyn_chk.text = "Mirilla dinámica (expande al disparar)"
+	_xhair_dyn_chk.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xhair_dyn_chk.button_pressed = GameState.crosshair_dynamic
+	_xhair_dyn_chk.add_theme_font_size_override("font_size", 12)
+	_xhair_dyn_chk.toggled.connect(func(on: bool) -> void:
+		GameState.crosshair_dynamic = on
+		GameState.crosshair_settings_changed.emit()
+		GameState.save_user_settings()
+	)
+	x_togs.add_child(_xhair_dyn_chk)
+
+	xv_box.add_child(UiTheme.make_divider())
+	xv_box.add_child(UiTheme.make_section_header("CHAT DE VOZ 3D", UiTheme.COL_AMBER))
+
+	var vm_row := HBoxContainer.new()
+	xv_box.add_child(vm_row)
+	var vm_l := Label.new()
+	vm_l.text = "Modo de micrófono:"
+	vm_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vm_l.add_theme_font_size_override("font_size", 12)
+	vm_row.add_child(vm_l)
+	_voice_mode_opt = OptionButton.new()
+	_voice_mode_opt.add_item("Pulsar [V] para hablar (PTT)", 0)
+	_voice_mode_opt.add_item("Voz abierta (automático)", 1)
+	_voice_mode_opt.add_item("Silenciado (Mic OFF)", 2)
+	_voice_mode_opt.selected = clampi(GameState.voice_mode, 0, 2)
+	_voice_mode_opt.custom_minimum_size = Vector2(240, 30)
+	UiTheme.style_input(_voice_mode_opt)
+	_voice_mode_opt.item_selected.connect(func(idx: int) -> void:
+		GameState.voice_mode = idx
+		GameState.voice_settings_changed.emit()
+		GameState.save_user_settings()
+	)
+	vm_row.add_child(_voice_mode_opt)
+
+	_voice_prox_chk = CheckButton.new()
+	_voice_prox_chk.text = "Audio 3D por proximidad (escuchas según dirección y distancia)"
+	_voice_prox_chk.button_pressed = GameState.voice_proximity
+	_voice_prox_chk.add_theme_font_size_override("font_size", 12)
+	_voice_prox_chk.toggled.connect(func(on: bool) -> void:
+		GameState.voice_proximity = on
+		GameState.voice_settings_changed.emit()
+		GameState.save_user_settings()
+	)
+	xv_box.add_child(_voice_prox_chk)
+
+	var vv_row := HBoxContainer.new()
+	xv_box.add_child(vv_row)
+	var vv_l := Label.new()
+	vv_l.text = "Volumen del chat de voz:"
+	vv_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vv_l.add_theme_font_size_override("font_size", 12)
+	vv_row.add_child(vv_l)
+	_voice_vol_lbl = Label.new()
+	_voice_vol_lbl.text = "%d%%" % int(round(GameState.voice_volume * 100.0))
+	_voice_vol_lbl.add_theme_font_size_override("font_size", 12)
+	_voice_vol_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	vv_row.add_child(_voice_vol_lbl)
+
+	_voice_vol_slider = HSlider.new()
+	_voice_vol_slider.min_value = 0.0
+	_voice_vol_slider.max_value = 1.0
+	_voice_vol_slider.step = 0.05
+	_voice_vol_slider.value = GameState.voice_volume
+	_voice_vol_slider.value_changed.connect(func(v: float) -> void:
+		GameState.voice_volume = v
+		_voice_vol_lbl.text = "%d%%" % int(round(v * 100.0))
+		GameState.apply_audio_settings()
+		GameState.save_user_settings()
+	)
+	xv_box.add_child(_voice_vol_slider)
+
 	var switch_tab := func(idx: int) -> void:
 		gfx_box.visible = (idx == 0)
 		ctrl_box.visible = (idx == 1)
 		pad_box.visible = (idx == 2)
-		UiTheme.style_button(tab_gfx_btn, "tab_active" if idx == 0 else "subtle", 12)
-		UiTheme.style_button(tab_ctrl_btn, "tab_active" if idx == 1 else "subtle", 12)
-		UiTheme.style_button(tab_pad_btn, "tab_active" if idx == 2 else "subtle", 12)
+		xv_box.visible = (idx == 3)
+		UiTheme.style_button(tab_gfx_btn, "tab_active" if idx == 0 else "subtle", 11)
+		UiTheme.style_button(tab_ctrl_btn, "tab_active" if idx == 1 else "subtle", 11)
+		UiTheme.style_button(tab_pad_btn, "tab_active" if idx == 2 else "subtle", 11)
+		UiTheme.style_button(tab_xv_btn, "tab_active" if idx == 3 else "subtle", 11)
 		if idx == 2:
 			_refresh_gamepad_settings_ui()
+		elif idx == 3:
+			_refresh_crosshair_voice_ui()
 	tab_gfx_btn.pressed.connect(func() -> void: switch_tab.call(0))
 	tab_ctrl_btn.pressed.connect(func() -> void: switch_tab.call(1))
 	tab_pad_btn.pressed.connect(func() -> void: switch_tab.call(2))
+	tab_xv_btn.pressed.connect(func() -> void: switch_tab.call(3))
 	switch_tab.call(0)
 
 	var done_btn := Button.new()
@@ -1318,6 +1586,226 @@ func _build_settings_modal() -> void:
 	UiTheme.style_button(done_btn, "primary", 14)
 	done_btn.pressed.connect(func() -> void: _settings_overlay.visible = false)
 	mv.add_child(done_btn)
+
+
+func _refresh_crosshair_voice_ui() -> void:
+	if _xhair_color_opt == null:
+		return
+	_xhair_color_opt.selected = clampi(GameState.crosshair_color_idx, 0, GameState.CROSSHAIR_COLORS.size() - 1)
+	_xhair_size_slider.set_value_no_signal(GameState.crosshair_size)
+	_xhair_thick_slider.set_value_no_signal(GameState.crosshair_thickness)
+	_xhair_gap_slider.set_value_no_signal(GameState.crosshair_gap)
+	_xhair_dot_chk.set_pressed_no_signal(GameState.crosshair_dot)
+	_xhair_dyn_chk.set_pressed_no_signal(GameState.crosshair_dynamic)
+	if _xhair_preview != null:
+		_xhair_preview.queue_redraw()
+	_voice_mode_opt.selected = clampi(GameState.voice_mode, 0, 2)
+	_voice_prox_chk.set_pressed_no_signal(GameState.voice_proximity)
+	_voice_vol_slider.set_value_no_signal(GameState.voice_volume)
+	_voice_vol_lbl.text = "%d%%" % int(round(GameState.voice_volume * 100.0))
+
+
+# ==============================================================================
+# ADVANCED RULES, WEAPONS, AI BOTS & MUTATORS MODAL
+# ==============================================================================
+func _build_rules_modal() -> void:
+	_rules_overlay = ColorRect.new()
+	_rules_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_rules_overlay.color = Color(0.01, 0.014, 0.024, 0.82)
+	_rules_overlay.visible = false
+	_rules_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_rules_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_rules_overlay.add_child(center)
+
+	var card := UiTheme.make_glass_card(UiTheme.COL_AMBER, 3, 24, 18)
+	card.custom_minimum_size = Vector2(560, 490)
+	center.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 11)
+	card.add_child(v)
+
+	var hdr := HBoxContainer.new()
+	v.add_child(hdr)
+	var title := Label.new()
+	title.text = "ARMAS, ENTES, BOTS Y MUTADORES"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 18)
+	title.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+	hdr.add_child(title)
+	var close_x := Button.new()
+	close_x.text = "✕"
+	close_x.custom_minimum_size = Vector2(34, 30)
+	UiTheme.style_button(close_x, "danger", 13)
+	close_x.pressed.connect(func() -> void: _rules_overlay.visible = false)
+	hdr.add_child(close_x)
+
+	v.add_child(UiTheme.make_divider())
+
+	# Weapon Selector
+	var w_row := HBoxContainer.new()
+	v.add_child(w_row)
+	var w_lbl := Label.new()
+	w_lbl.text = "Arma de Pistoleros:"
+	w_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	w_lbl.add_theme_font_size_override("font_size", 13)
+	w_row.add_child(w_lbl)
+	_weapon_choice_opt = OptionButton.new()
+	_weapon_choice_opt.add_item("USP-S (20 cuerpo / 50 cabeza)", GameState.WeaponType.USPS)
+	_weapon_choice_opt.add_item("Desert Eagle (45 / 100 1-Tap)", GameState.WeaponType.DEAGLE)
+	_weapon_choice_opt.add_item("Escopeta Recortada (7×12)", GameState.WeaponType.SHOTGUN)
+	_weapon_choice_opt.custom_minimum_size = Vector2(265, 32)
+	UiTheme.style_input(_weapon_choice_opt)
+	_weapon_choice_opt.item_selected.connect(func(_i: int) -> void:
+		if _updating_ui:
+			return
+		GameState.selected_weapon = _weapon_choice_opt.get_selected_id()
+		_sync_rules_summary_btn()
+		_on_host_setting_changed()
+	)
+	w_row.add_child(_weapon_choice_opt)
+
+	# Entity Count (1 or 2)
+	var ec_row := HBoxContainer.new()
+	v.add_child(ec_row)
+	var ec_lbl := Label.new()
+	ec_lbl.text = "Cantidad de Entes por ronda:"
+	ec_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ec_lbl.add_theme_font_size_override("font_size", 13)
+	ec_row.add_child(ec_lbl)
+	_entity_count_opt = OptionButton.new()
+	_entity_count_opt.add_item("1 Ente (Estándar)", 1)
+	_entity_count_opt.add_item("2 Entes (Caos · Salas 3-6J)", 2)
+	_entity_count_opt.custom_minimum_size = Vector2(265, 32)
+	UiTheme.style_input(_entity_count_opt)
+	_entity_count_opt.item_selected.connect(func(_i: int) -> void:
+		if _updating_ui:
+			return
+		GameState.entity_count = _entity_count_opt.get_selected_id()
+		_sync_rules_summary_btn()
+		_on_host_setting_changed()
+	)
+	ec_row.add_child(_entity_count_opt)
+
+	# AI Bots
+	var b_row := HBoxContainer.new()
+	v.add_child(b_row)
+	var b_lbl := Label.new()
+	b_lbl.text = "Bots IA activos (juegan y persiguen):"
+	b_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_lbl.add_theme_font_size_override("font_size", 13)
+	b_row.add_child(b_lbl)
+	_bot_fill_spin = SpinBox.new()
+	_bot_fill_spin.min_value = 0
+	_bot_fill_spin.max_value = 5
+	_bot_fill_spin.value = GameState.bot_fill_count
+	_bot_fill_spin.custom_minimum_size = Vector2(110, 32)
+	_bot_fill_spin.value_changed.connect(func(val: float) -> void:
+		if _updating_ui:
+			return
+		GameState.bot_fill_count = clampi(int(round(val)), 0, 5)
+		_refresh_lobby_ui()
+		_on_host_setting_changed()
+	)
+	b_row.add_child(_bot_fill_spin)
+
+	v.add_child(UiTheme.make_divider())
+	v.add_child(UiTheme.make_section_header("MUTADORES DE PARTIDA", UiTheme.COL_CRIMSON))
+
+	_mut_grav_chk = CheckButton.new()
+	_mut_grav_chk.text = "🌙 Gravedad Lunar (saltos ×1.8 más altos y flotantes)"
+	_mut_grav_chk.add_theme_font_size_override("font_size", 12)
+	_mut_grav_chk.toggled.connect(func(on: bool) -> void:
+		if _updating_ui:
+			return
+		GameState.mut_low_gravity = on
+		_sync_rules_summary_btn()
+		_on_host_setting_changed()
+	)
+	v.add_child(_mut_grav_chk)
+
+	_mut_speed_chk = CheckButton.new()
+	_mut_speed_chk.text = "⚡ Velocidad Extrema (todos corren y bhoppean ×1.35)"
+	_mut_speed_chk.add_theme_font_size_override("font_size", 12)
+	_mut_speed_chk.toggled.connect(func(on: bool) -> void:
+		if _updating_ui:
+			return
+		GameState.mut_hyper_speed = on
+		_sync_rules_summary_btn()
+		_on_host_setting_changed()
+	)
+	v.add_child(_mut_speed_chk)
+
+	_mut_ab_chk = CheckButton.new()
+	_mut_ab_chk.text = "🌀 Habilidades Rápidas (cooldown reducido al 50%)"
+	_mut_ab_chk.add_theme_font_size_override("font_size", 12)
+	_mut_ab_chk.toggled.connect(func(on: bool) -> void:
+		if _updating_ui:
+			return
+		GameState.mut_fast_abilities = on
+		_sync_rules_summary_btn()
+		_on_host_setting_changed()
+	)
+	v.add_child(_mut_ab_chk)
+
+	_mut_heads_chk = CheckButton.new()
+	_mut_heads_chk.text = "🎈 Cabezas Grandes (hitbox de headshot ×2.0)"
+	_mut_heads_chk.add_theme_font_size_override("font_size", 12)
+	_mut_heads_chk.toggled.connect(func(on: bool) -> void:
+		if _updating_ui:
+			return
+		GameState.mut_big_heads = on
+		_sync_rules_summary_btn()
+		_on_host_setting_changed()
+	)
+	v.add_child(_mut_heads_chk)
+
+	var sp := Control.new()
+	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(sp)
+
+	var ok_btn := Button.new()
+	ok_btn.text = "APLICAR Y CERRAR"
+	ok_btn.custom_minimum_size = Vector2(0, 38)
+	UiTheme.style_button(ok_btn, "play_gold", 14)
+	ok_btn.pressed.connect(func() -> void: _rules_overlay.visible = false)
+	v.add_child(ok_btn)
+
+
+func _sync_rules_modal_ui() -> void:
+	if _weapon_choice_opt == null:
+		return
+	var prev_u := _updating_ui
+	_updating_ui = true
+	var connected := NetworkManager.transport_mode != GameState.TransportMode.NONE
+	var can_edit := (not connected) or NetworkManager.is_host()
+	_weapon_choice_opt.selected = _weapon_choice_opt.get_item_index(GameState.selected_weapon)
+	_weapon_choice_opt.disabled = not can_edit
+	_entity_count_opt.selected = _entity_count_opt.get_item_index(GameState.entity_count)
+	_entity_count_opt.disabled = not can_edit
+	_bot_fill_spin.value = GameState.bot_fill_count
+	_bot_fill_spin.editable = can_edit
+	_mut_grav_chk.button_pressed = GameState.mut_low_gravity
+	_mut_grav_chk.disabled = not can_edit
+	_mut_speed_chk.button_pressed = GameState.mut_hyper_speed
+	_mut_speed_chk.disabled = not can_edit
+	_mut_ab_chk.button_pressed = GameState.mut_fast_abilities
+	_mut_ab_chk.disabled = not can_edit
+	_mut_heads_chk.button_pressed = GameState.mut_big_heads
+	_mut_heads_chk.disabled = not can_edit
+	_updating_ui = prev_u
+
+
+func _sync_rules_summary_btn() -> void:
+	if _advanced_rules_btn == null:
+		return
+	var w_short := str(GameState.get_weapon_def()["name"])
+	var mut_n := (1 if GameState.mut_low_gravity else 0) + (1 if GameState.mut_hyper_speed else 0) + (1 if GameState.mut_fast_abilities else 0) + (1 if GameState.mut_big_heads else 0)
+	var extra := (" · %d Mut." % mut_n) if mut_n > 0 else ""
+	_advanced_rules_btn.text = "⚙ %s · %dE · %d Bots%s" % [w_short, GameState.entity_count, GameState.bot_fill_count, extra]
 
 
 # ==============================================================================
@@ -1761,7 +2249,7 @@ func _on_host_setting_changed(_val: Variant = null) -> void:
 	var chosen_id := 0
 	if _entity_player_opt.selected >= 0:
 		chosen_id = int(_entity_player_opt.get_item_metadata(_entity_player_opt.selected))
-	NetworkManager.host_update_settings(rounds, mode, chosen_id, map_id, gmode, round_dur, gaze_m)
+	NetworkManager.host_update_settings(rounds, mode, chosen_id, map_id, gmode, round_dur, gaze_m, GameState.get_match_options_dict())
 
 
 func _on_status_message(text: String) -> void:
@@ -1793,10 +2281,27 @@ func _update_3d_squad() -> void:
 			"glove_skin": NetworkManager.local_glove_skin,
 			"accent": UiTheme.COL_CRIMSON if _preview_as_entity else UiTheme.COL_CYAN,
 		})
-		slots.append({"occupied": false})
-		slots.append({"occupied": false})
+		for bi in range(GameState.MAX_PLAYERS - 1):
+			if bi < GameState.bot_fill_count:
+				var is_e_bot := (bi == 0 and not _preview_as_entity) or (bi == 1 and GameState.entity_count >= 2)
+				var bs := (bi + 1) % CharacterCatalog.SHOOTER_SKINS.size()
+				var be := (bi + 2) % CharacterCatalog.ENTITY_SKINS.size()
+				var bg := (bi + 1) % CharacterCatalog.GLOVE_SKINS.size()
+				var bsk := str(CharacterCatalog.get_entity_skin(be)["name"]) if is_e_bot else str(CharacterCatalog.get_shooter_skin(bs)["name"])
+				slots.append({
+					"occupied": true,
+					"name": "Bot %d [IA]" % (bi + 1),
+					"sub": bsk,
+					"role": GameState.Role.ENTITY if is_e_bot else GameState.Role.SHOOTER,
+					"shooter_skin": bs,
+					"entity_skin": be,
+					"glove_skin": bg,
+					"accent": UiTheme.COL_CRIMSON if is_e_bot else UiTheme.COL_AMBER,
+				})
+			else:
+				slots.append({"occupied": false})
 	else:
-		# Put local player ALWAYS on Center Hero Pedestal (slot 0), teammates on Left & Right pedestals!
+		# Put local player ALWAYS on Center Hero Pedestal (slot 0), teammates on slots 1..5!
 		var peer_ids: Array = NetworkManager.players.keys()
 		peer_ids.sort()
 		var ordered_ids: Array[int] = []
@@ -1807,7 +2312,7 @@ func _update_3d_squad() -> void:
 			if pid != local_id:
 				ordered_ids.append(pid)
 
-		for s_idx in range(3):
+		for s_idx in range(GameState.MAX_PLAYERS):
 			if s_idx >= ordered_ids.size():
 				slots.append({"occupied": false})
 				continue
@@ -1868,7 +2373,11 @@ func _refresh_lobby_ui() -> void:
 	var peer_ids: Array = NetworkManager.players.keys()
 	peer_ids.sort()
 	var display_count := peer_ids.size() if connected else 1
-	_players_header_lbl.text = "ESCUADRÓN · %d / %d" % [display_count, GameState.MAX_PLAYERS]
+	var active_bots := mini(GameState.bot_fill_count, maxi(0, GameState.MAX_PLAYERS - display_count))
+	if active_bots > 0:
+		_players_header_lbl.text = "ESCUADRÓN · %d+%d IA / %d" % [display_count, active_bots, GameState.MAX_PLAYERS]
+	else:
+		_players_header_lbl.text = "ESCUADRÓN · %d / %d" % [display_count, GameState.MAX_PLAYERS]
 
 	for slot_idx in range(GameState.MAX_PLAYERS):
 		var slot_card := PanelContainer.new()
@@ -1877,7 +2386,7 @@ func _refresh_lobby_ui() -> void:
 			var info: Dictionary = NetworkManager.players[pid]
 			var is_chosen_ent := (GameState.entity_select_mode == GameState.EntitySelectMode.HOST_CHOSEN and pid == GameState.chosen_entity_peer_id)
 			var border_c := UiTheme.COL_CRIMSON if is_chosen_ent else Color(0.24, 0.36, 0.50, 0.85)
-			slot_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.065, 0.080, 0.120, 0.92), border_c, 7, 10, 6, 1))
+			slot_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.065, 0.080, 0.120, 0.92), border_c, 7, 10, 5, 1))
 			var row := HBoxContainer.new()
 			slot_card.add_child(row)
 			var p_lbl := Label.new()
@@ -1895,7 +2404,7 @@ func _refresh_lobby_ui() -> void:
 			s_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
 			row.add_child(s_lbl)
 		elif not connected and slot_idx == 0:
-			slot_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.065, 0.085, 0.125, 0.92), UiTheme.COL_CYAN, 7, 10, 6, 1))
+			slot_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.065, 0.085, 0.125, 0.92), UiTheme.COL_CYAN, 7, 10, 5, 1))
 			var row := HBoxContainer.new()
 			slot_card.add_child(row)
 			var p_lbl := Label.new()
@@ -1910,8 +2419,15 @@ func _refresh_lobby_ui() -> void:
 			s_lbl.add_theme_font_size_override("font_size", 10)
 			s_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN.lightened(0.15))
 			row.add_child(s_lbl)
+		elif slot_idx < display_count + active_bots:
+			slot_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.08, 0.065, 0.04, 0.78), UiTheme.COL_AMBER.darkened(0.2), 7, 10, 5, 1))
+			var bot_lbl := Label.new()
+			bot_lbl.text = "🤖 Bot IA #%d · Listo" % (slot_idx - display_count + 1)
+			bot_lbl.add_theme_font_size_override("font_size", 11)
+			bot_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+			slot_card.add_child(bot_lbl)
 		else:
-			slot_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.028, 0.034, 0.052, 0.58), Color(0.15, 0.18, 0.25, 0.50), 7, 10, 6, 1))
+			slot_card.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.028, 0.034, 0.052, 0.58), Color(0.15, 0.18, 0.25, 0.50), 7, 10, 5, 1))
 			var empty_lbl := Label.new()
 			empty_lbl.text = "+ Ranura %d vacía" % (slot_idx + 1)
 			empty_lbl.add_theme_font_size_override("font_size", 11)
@@ -1952,14 +2468,22 @@ func _refresh_lobby_ui() -> void:
 	_entity_player_opt.disabled = not is_host
 	_entity_player_row.visible = (GameState.entity_select_mode == GameState.EntitySelectMode.HOST_CHOSEN) and (peer_ids.size() > 0)
 
-	# Giant Fortnite Play Button dynamic state
+	# Sync advanced rules button & modal
+	_sync_rules_modal_ui()
+	_sync_rules_summary_btn()
+
+	# Giant Fortnite Play Button dynamic state (supports up to 6 players + AI Bots!)
+	var total_online_count := peer_ids.size() + GameState.bot_fill_count
 	if not connected:
 		_hero_play_btn.disabled = false
-		_hero_play_btn.text = "▶  JUGAR PRÁCTICA"
+		if GameState.bot_fill_count > 0:
+			_hero_play_btn.text = "▶  JUGAR VS %d %s" % [GameState.bot_fill_count, "BOT" if GameState.bot_fill_count == 1 else "BOTS"]
+		else:
+			_hero_play_btn.text = "▶  JUGAR PRÁCTICA"
 		UiTheme.style_button(_hero_play_btn, "play_gold", 17)
-	elif is_host and peer_ids.size() < 2:
+	elif is_host and total_online_count < 2:
 		_hero_play_btn.disabled = true
-		_hero_play_btn.text = "ESPERANDO JUGADORES · %d/3" % peer_ids.size()
+		_hero_play_btn.text = "ESPERANDO JUGADORES · %d/%d" % [peer_ids.size(), GameState.MAX_PLAYERS]
 		UiTheme.style_button(_hero_play_btn, "subtle", 14)
 	elif is_host:
 		_hero_play_btn.disabled = false

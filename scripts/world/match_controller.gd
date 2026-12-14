@@ -5,8 +5,10 @@ signal hud_message(title: String, subtitle: String, color: Color)
 signal killfeed_event(text: String, color: Color)
 signal hit_feedback(hit_type: String, damage: int, hit_world_pos: Vector3)
 signal match_state_changed
+signal match_ended_stats(winner_peer_id: int, winner_name: String, scores_dict: Dictionary, stats_dict: Dictionary, target_goal: int)
 
 const PLAYER_SCENE: PackedScene = preload("res://scenes/player.tscn")
+const BOT_NAMES: Array[String] = ["Bot Viper", "Bot Ghost", "Bot Pulse", "Bot Shadow", "Bot Nova"]
 
 const BODY_SHOT_DAMAGE: int = 20
 const HEADSHOT_DAMAGE: int = 50
@@ -21,10 +23,17 @@ const LOS_HALF_VFOV_RAD: float = deg_to_rad(22.0)   # 44 deg total vertical cent
 
 var spawned_players: Dictionary = {} # peer_id (int) -> PlayerController
 var _entity_peer_id: int = 0
+var _entity_peer_ids: Array[int] = []
+var _entity_frozen_map: Dictionary = {}    # entity_pid -> bool
+var _entity_gaze_slow_map: Dictionary = {} # entity_pid -> bool
+var _entity_tag_frz_map: Dictionary = {}   # entity_pid -> float
+var _entity_tag_cd_map: Dictionary = {}    # entity_pid -> float
 var _entity_currently_frozen: bool = false
 var _entity_currently_gaze_slowed: bool = false
 var _tag_freeze_timer: float = 0.0
 var _tag_freeze_cd: float = 0.0
+var _survive_stat_accum: float = 0.0
+var _ping_cooldowns: Dictionary = {}       # peer_id -> float msec
 var _last_shooter_killed_by_shooter: bool = false
 var _last_killer_peer_id: int = 0
 var _phase_timer_sync_accum: float = 0.0
@@ -115,6 +124,58 @@ func _exit_tree() -> void:
 	if GameState.video_settings_changed.is_connected(_apply_arena_graphics):
 		GameState.video_settings_changed.disconnect(_apply_arena_graphics)
 	BulletImpactVfx.clear_all_holes()
+	_cleanup_ai_bot_entries()
+
+
+func _is_free_practice() -> bool:
+	return NetworkManager.transport_mode == GameState.TransportMode.SOLO_PRACTICE and GameState.bot_fill_count <= 0
+
+
+func _is_bot_id(pid: int) -> bool:
+	return pid >= 8000 and pid < 9000
+
+
+func _cleanup_ai_bot_entries() -> void:
+	var removed := false
+	for pid_var in NetworkManager.players.keys():
+		var pid: int = int(pid_var)
+		if _is_bot_id(pid):
+			NetworkManager.players.erase(pid)
+			removed = true
+	if removed:
+		NetworkManager.players_updated.emit()
+
+
+func _host_sync_ai_bots() -> void:
+	if not NetworkManager.is_host():
+		return
+	for pid_var in NetworkManager.players.keys():
+		if _is_bot_id(int(pid_var)):
+			NetworkManager.players.erase(int(pid_var))
+	var human_count := NetworkManager.players.size()
+	var wanted := clampi(GameState.bot_fill_count, 0, maxi(0, GameState.MAX_PLAYERS - human_count))
+	for i in range(wanted):
+		var bid := 8001 + i
+		NetworkManager.players[bid] = {
+			"name": BOT_NAMES[i % BOT_NAMES.size()],
+			"role": GameState.Role.SHOOTER,
+			"score": 0,
+			"shooter_skin": (i + 1) % CharacterCatalog.SHOOTER_SKINS.size(),
+			"entity_skin": (i + 2) % CharacterCatalog.ENTITY_SKINS.size(),
+			"glove_skin": (i + 1) % CharacterCatalog.GLOVE_SKINS.size(),
+			"is_bot": true,
+		}
+	if wanted > 0:
+		NetworkManager.players_updated.emit()
+
+
+func _collect_bot_roster() -> Dictionary:
+	var out: Dictionary = {}
+	for pid_var in NetworkManager.players.keys():
+		var pid: int = int(pid_var)
+		if _is_bot_id(pid):
+			out[pid] = (NetworkManager.players[pid] as Dictionary).duplicate(true)
+	return out
 
 
 func _ensure_map_loaded(map_id: int) -> void:
@@ -132,8 +193,8 @@ func _ensure_map_loaded(map_id: int) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# In Solo Practice / Debug Lab, press F to swap instantly between Shooter and Entity!
-	if NetworkManager.transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+	# In Solo Practice / Debug Lab (without AI bots), press G to swap instantly between Shooter and Entity!
+	if not _is_free_practice():
 		return
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		return
@@ -147,14 +208,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		local_p._ability_cooldown = 0.0
 		local_p.apply_role_appearance()
 		if next_role == GameState.Role.ENTITY:
-			hud_message.emit("MODO PRÁCTICA: EL ENTE", "Wallhack activo · Tecla E Habilidad · Click Izq cuerpo a cuerpo · F vuelve a Pistolero", Color(1.0, 0.25, 0.3))
+			hud_message.emit("MODO PRÁCTICA: EL ENTE", "Wallhack activo · [E] Habilidad · Click Izq cuerpo a cuerpo · [G] vuelve a Pistolero", Color(1.0, 0.25, 0.3))
 		else:
-			hud_message.emit("MODO PRÁCTICA: PISTOLERO", "20 cuerpo / 50 cabeza · Tecla E Habilidad · Walljump + Bhop · F cambia a El Ente", Color(0.4, 0.85, 1.0))
+			hud_message.emit("MODO PRÁCTICA: PISTOLERO", "[1/2] Arma/Cuchillo · [F] Inspeccionar · [Z] Ping · [G] cambia a El Ente", Color(0.4, 0.85, 1.0))
 
 
 func start_match() -> void:
 	_clear_players()
 	_ensure_map_loaded(GameState.selected_map_id)
+	if NetworkManager.is_host():
+		_host_sync_ai_bots()
+		NetworkManager.reset_match_stats()
 	_spawn_all_connected_players()
 	if NetworkManager.is_host():
 		GameState.current_round = 0
@@ -169,6 +233,8 @@ func start_match() -> void:
 func host_restart_match() -> void:
 	if not NetworkManager.is_host():
 		return
+	_host_sync_ai_bots()
+	NetworkManager.reset_match_stats()
 	GameState.current_round = 0
 	for pid in NetworkManager.players.keys():
 		NetworkManager.players[pid]["score"] = 0
@@ -196,8 +262,9 @@ func _spawn_player_for_peer(pid: int) -> void:
 	var player := PLAYER_SCENE.instantiate() as PlayerController
 	player.name = str(pid)
 	player.peer_id = pid
+	player.is_ai_bot = _is_bot_id(pid)
 	player.match_controller = self
-	player.set_multiplayer_authority(pid)
+	player.set_multiplayer_authority(1 if player.is_ai_bot else pid)
 	players_container.add_child(player)
 	spawned_players[pid] = player
 
@@ -224,9 +291,15 @@ func _on_players_updated() -> void:
 				node.queue_free()
 			spawned_players.erase(pid)
 			removed_any = true
-			if int(pid) == _entity_peer_id:
-				entity_left = true
-				_entity_peer_id = 0
+			if _entity_peer_ids.has(int(pid)):
+				_entity_peer_ids.erase(int(pid))
+				_entity_frozen_map.erase(int(pid))
+				_entity_gaze_slow_map.erase(int(pid))
+				_entity_tag_frz_map.erase(int(pid))
+				_entity_tag_cd_map.erase(int(pid))
+				_entity_peer_id = _entity_peer_ids[0] if not _entity_peer_ids.is_empty() else 0
+				if _entity_peer_ids.is_empty():
+					entity_left = true
 	if removed_any and NetworkManager.is_host() and GameState.current_phase == GameState.MatchPhase.LIVE:
 		if entity_left:
 			_host_end_round_draw("EL ENTE SE DESCONECTÓ")
@@ -241,7 +314,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	# Tick round/freeze timers on Host
-	if NetworkManager.transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+	if not _is_free_practice():
 		GameState.phase_timer = maxf(0.0, GameState.phase_timer - delta)
 		_phase_timer_sync_accum += delta
 		if _phase_timer_sync_accum >= 0.20:
@@ -256,8 +329,16 @@ func _physics_process(delta: float) -> void:
 			_host_check_entity_observation(delta)
 			_host_tick_hazard_zones(delta)
 			_host_tick_special_modes(delta)
-			if NetworkManager.transport_mode != GameState.TransportMode.SOLO_PRACTICE and GameState.phase_timer <= 0.0:
-				_host_handle_round_timeout()
+			if not _is_free_practice():
+				_survive_stat_accum += delta
+				if _survive_stat_accum >= 1.0:
+					_survive_stat_accum -= 1.0
+					for pid_v in spawned_players.keys():
+						var sp_p := spawned_players[int(pid_v)] as PlayerController
+						if sp_p != null and sp_p.is_alive and not sp_p.is_downed and sp_p.role == GameState.Role.SHOOTER:
+							NetworkManager.record_stat_add(int(pid_v), "survive_sec", 1)
+				if GameState.phase_timer <= 0.0:
+					_host_handle_round_timeout()
 		GameState.MatchPhase.ROUND_END:
 			if GameState.phase_timer <= 0.0:
 				_host_advance_after_round_end()
@@ -266,9 +347,34 @@ func _physics_process(delta: float) -> void:
 # ==============================================================================
 # ROUND LIFECYCLE (HOST-AUTHORITATIVE)
 # ==============================================================================
+func _offset_spawn_transform(base_tf: Transform3D, slot_idx: int) -> Transform3D:
+	if slot_idx <= 0:
+		return base_tf
+	var offsets: Array[Vector3] = [
+		Vector3(1.5, 0.0, 0.0),
+		Vector3(-1.5, 0.0, 0.0),
+		Vector3(0.0, 0.0, 1.5),
+		Vector3(1.4, 0.0, 1.3),
+		Vector3(-1.4, 0.0, 1.3),
+	]
+	var local_off: Vector3 = offsets[(slot_idx - 1) % offsets.size()]
+	var world_off: Vector3 = base_tf.basis * local_off
+	var desired_pos: Vector3 = base_tf.origin + world_off
+	var world := get_world_3d()
+	if world != null and world.direct_space_state != null:
+		var start := base_tf.origin + Vector3(0.0, 0.9, 0.0)
+		var end := desired_pos + Vector3(0.0, 0.9, 0.0)
+		if not world.direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(start, end, 1)).is_empty():
+			# Try inverted offset if blocked by a wall
+			desired_pos = base_tf.origin - world_off * 0.85
+	var out_tf := base_tf
+	out_tf.origin = desired_pos
+	return out_tf
+
+
 func _host_start_next_round() -> void:
 	# In Pilla-Pilla & Patata Caliente multiplayer, pick a fresh random parkour map every round!
-	if GameState.is_chase_speed_mode() and NetworkManager.transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+	if GameState.is_chase_speed_mode() and not _is_free_practice():
 		var candidates: Array[int] = []
 		for mid in TAG_RANDOM_MAP_POOL:
 			if mid != _last_tag_map_id:
@@ -284,10 +390,16 @@ func _host_start_next_round() -> void:
 	GameState.is_last_shooter_alert = false
 	_last_shooter_killed_by_shooter = false
 	_last_killer_peer_id = 0
+	_entity_peer_ids.clear()
+	_entity_frozen_map.clear()
+	_entity_gaze_slow_map.clear()
+	_entity_tag_frz_map.clear()
+	_entity_tag_cd_map.clear()
 	_entity_currently_frozen = false
 	_entity_currently_gaze_slowed = false
 	_tag_freeze_timer = 0.0
 	_tag_freeze_cd = 0.0
+	_survive_stat_accum = 0.0
 	GameState.tag_freeze_remaining = 0.0
 	GameState.tag_freeze_cooldown = 0.0
 	_hazard_zones.clear()
@@ -297,13 +409,26 @@ func _host_start_next_round() -> void:
 	if peer_ids.is_empty():
 		return
 
-	# Choose who is The Entity for this round
+	# Choose 1 or 2 Entities for this round (Hot Potato always uses 1 Entity!)
 	_entity_peer_id = 0
-	if NetworkManager.transport_mode != GameState.TransportMode.SOLO_PRACTICE and peer_ids.size() >= 2:
+	if not _is_free_practice() and peer_ids.size() >= 2:
+		var want_entities := 1 if GameState.game_mode == GameState.GameMode.HOT_POTATO else clampi(GameState.entity_count, 1, 2)
+		want_entities = mini(want_entities, peer_ids.size() - 1)
 		if GameState.entity_select_mode == GameState.EntitySelectMode.HOST_CHOSEN and peer_ids.has(GameState.chosen_entity_peer_id):
-			_entity_peer_id = GameState.chosen_entity_peer_id
-		else:
-			_entity_peer_id = int(peer_ids[randi() % peer_ids.size()])
+			_entity_peer_ids.append(GameState.chosen_entity_peer_id)
+		var pool: Array = peer_ids.duplicate()
+		for chosen in _entity_peer_ids:
+			pool.erase(chosen)
+		pool.shuffle()
+		while _entity_peer_ids.size() < want_entities and not pool.is_empty():
+			_entity_peer_ids.append(int(pool.pop_front()))
+		if not _entity_peer_ids.is_empty():
+			_entity_peer_id = _entity_peer_ids[0]
+		for eid in _entity_peer_ids:
+			_entity_frozen_map[eid] = false
+			_entity_gaze_slow_map[eid] = false
+			_entity_tag_frz_map[eid] = 0.0
+			_entity_tag_cd_map[eid] = 0.0
 
 	var roles_dict: Dictionary = {}
 	var spawns_dict: Dictionary = {}
@@ -311,21 +436,26 @@ func _host_start_next_round() -> void:
 	if randi() % 2 == 0:
 		shooter_spawns.reverse()
 	var shooter_idx: int = 0
+	var entity_idx: int = 0
 
 	for pid_var in peer_ids:
 		var pid: int = int(pid_var)
-		var r: int = GameState.Role.ENTITY if pid == _entity_peer_id else GameState.Role.SHOOTER
+		var r: int = GameState.Role.ENTITY if _entity_peer_ids.has(pid) else GameState.Role.SHOOTER
 		roles_dict[pid] = r
 		NetworkManager.players[pid]["role"] = r
 		if r == GameState.Role.ENTITY:
-			spawns_dict[pid] = spawn_entity.global_transform
+			spawns_dict[pid] = _offset_spawn_transform(spawn_entity.global_transform, entity_idx)
+			entity_idx += 1
 		else:
-			spawns_dict[pid] = shooter_spawns[shooter_idx % shooter_spawns.size()]
+			var base_s: Transform3D = shooter_spawns[shooter_idx % shooter_spawns.size()]
+			var sub_slot: int = shooter_idx / shooter_spawns.size()
+			spawns_dict[pid] = _offset_spawn_transform(base_s, sub_slot)
 			shooter_idx += 1
 
 	var scores_dict: Dictionary = _collect_scores_dict()
-	var freeze_dur := 0.0 if NetworkManager.transport_mode == GameState.TransportMode.SOLO_PRACTICE else GameState.FREEZE_TIME_SECONDS
-	_rpc_begin_round.rpc(GameState.current_round, roles_dict, spawns_dict, scores_dict, freeze_dur, GameState.selected_map_id, GameState.game_mode)
+	var bot_roster: Dictionary = _collect_bot_roster()
+	var freeze_dur := 0.0 if _is_free_practice() else GameState.FREEZE_TIME_SECONDS
+	_rpc_begin_round.rpc(GameState.current_round, roles_dict, spawns_dict, scores_dict, freeze_dur, GameState.selected_map_id, GameState.game_mode, bot_roster)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -336,8 +466,15 @@ func _rpc_begin_round(
 	scores_dict: Dictionary,
 	freeze_dur: float,
 	map_id: int,
-	mode_id: int = 0
+	mode_id: int = 0,
+	bot_roster: Dictionary = {}
 ) -> void:
+	# Ensure remote clients have AI bot entries in NetworkManager.players before spawning
+	for b_pid_var in bot_roster.keys():
+		var b_pid: int = int(b_pid_var)
+		if not NetworkManager.players.has(b_pid):
+			NetworkManager.players[b_pid] = (bot_roster[b_pid_var] as Dictionary).duplicate(true)
+
 	GameState.selected_map_id = map_id
 	GameState.game_mode = mode_id
 	_ensure_map_loaded(map_id)
@@ -380,15 +517,15 @@ func _rpc_begin_round(
 		p.configure_for_round(r, spawn_tf, p_name, s_skin, e_skin, g_skin)
 		p.is_round_locked = (freeze_dur > 0.5)
 
-	if NetworkManager.transport_mode == GameState.TransportMode.SOLO_PRACTICE:
+	if _is_free_practice():
 		_spawn_solo_practice_dummies()
 
 	var local_p := get_local_player()
 	if local_p != null:
 		var m := GameState.game_mode
-		if NetworkManager.transport_mode == GameState.TransportMode.SOLO_PRACTICE:
+		if _is_free_practice():
 			var map_name: String = str(ArenaBuilder.MAPS[clampi(GameState.selected_map_id, 0, ArenaBuilder.MAPS.size() - 1)]["name"])
-			hud_message.emit("%s · %s" % [map_name.to_upper(), GameState.get_mode_name(m).to_upper()], "Habilidad [E] · Bhop + Walljump · Linterna [Click Der] · [F] cambia Rol · [Esc] Menú", Color(0.55, 0.9, 1.0))
+			hud_message.emit("%s · %s" % [map_name.to_upper(), GameState.get_mode_name(m).to_upper()], "[1/2] Arma/Cuchillo · [F] Inspeccionar · [Z] Ping · [G] Cambia Rol · [Esc] Menú", Color(0.55, 0.9, 1.0))
 		elif m == GameState.GameMode.TAG_PILLA:
 			if local_p.role == GameState.Role.ENTITY:
 				hud_message.emit("RONDA %d — PILLA-PILLA" % round_num, "Eres el Ente · Misma velocidad · Si te miran: 2s congelado → 2s inmune · ¡Pilla a todos!", Color(1.0, 0.25, 0.3))
@@ -462,112 +599,135 @@ func _rpc_sync_timer(t: float, last_shooter_alert: bool, tag_frz_rem: float = 0.
 # - Pilla-Pilla (Tag): 2.0s freeze on sight -> 2.0s freeze-immunity cooldown!
 # ==============================================================================
 func _host_check_entity_observation(delta: float) -> void:
-	if _entity_peer_id == 0 or not spawned_players.has(_entity_peer_id):
+	if _entity_peer_ids.is_empty():
 		return
-	var entity := spawned_players[_entity_peer_id] as PlayerController
-	if entity == null or not entity.is_alive:
-		return
-
 	var space_state := get_world_3d().direct_space_state
-	var entity_points := entity.get_los_sample_points()
-	var observed := false
-
-	for pid_var in spawned_players.keys():
-		var pid: int = int(pid_var)
-		if pid == _entity_peer_id:
-			continue
-		var shooter := spawned_players[pid] as PlayerController
-		if shooter == null or not shooter.is_alive or shooter.is_downed or shooter.role != GameState.Role.SHOOTER:
-			continue
-		# In Apagón / Apagón Pilla-Pilla, you ONLY affect the Entity if your tactical flashlight is ON!
-		if GameState.is_blackout_mode() and not shooter.flashlight_on:
-			continue
-
-		var eye_pos := shooter.get_eye_position()
-		var cam_basis := shooter.get_look_basis()
-		var forward := -cam_basis.z
-		var right := cam_basis.x
-		var up := cam_basis.y
-
-		for target_pt in entity_points:
-			var to_target := target_pt - eye_pos
-			var dist := to_target.length()
-			if dist < 0.1 or dist > LOS_MAX_DISTANCE:
-				continue
-			var dir := to_target / dist
-			var fwd_dot := dir.dot(forward)
-			if fwd_dot <= 0.0:
-				continue
-
-			# Focused elliptical central vision cone (keeps peripheral edges fair for Entity flanks)
-			var nx := absf(atan2(dir.dot(right), fwd_dot)) / LOS_HALF_HFOV_RAD
-			var ny := absf(atan2(dir.dot(up), fwd_dot)) / LOS_HALF_VFOV_RAD
-			if (nx * nx + ny * ny) > 1.0:
-				continue
-
-			# Raycast against World walls (Layer 1) only
-			var query := PhysicsRayQueryParameters3D.create(eye_pos, target_pt, 1)
-			var wall_hit := space_state.intersect_ray(query)
-			if wall_hit.is_empty():
-				observed = true
-				break
-
-		if observed:
-			break
-
-	var ability_immune := (entity._freeze_immune_timer > 0.0) or (entity._cloak_timer > 0.0)
 	var gaze_mode := GameState.entity_gaze_mode
 
-	if gaze_mode == GameState.EntityGazeMode.EASY_SLOW_100:
-		# Fácil (Ente): looking at the Entity NEVER freezes it; instead strips -100 u/s while observed!
-		if _entity_currently_frozen:
-			_entity_currently_frozen = false
-			_rpc_set_entity_frozen.rpc(_entity_peer_id, false)
-		_tag_freeze_timer = 0.0
-		_tag_freeze_cd = 0.0
-		GameState.tag_freeze_remaining = 0.0
-		GameState.tag_freeze_cooldown = 0.0
-		var want_slow := observed and not ability_immune
-		if want_slow != _entity_currently_gaze_slowed:
-			_entity_currently_gaze_slowed = want_slow
-			_rpc_set_entity_gaze_slowed.rpc(_entity_peer_id, want_slow)
-	elif gaze_mode == GameState.EntityGazeMode.HARD_FREEZE_2S:
-		# Difícil (Ente): 2.0s freeze on sight -> 2.0s freeze-immunity cooldown!
-		if _entity_currently_gaze_slowed:
-			_entity_currently_gaze_slowed = false
-			_rpc_set_entity_gaze_slowed.rpc(_entity_peer_id, false)
-		var want_frozen := false
-		if _tag_freeze_timer > 0.0:
-			_tag_freeze_timer = maxf(0.0, _tag_freeze_timer - delta)
-			if _tag_freeze_timer > 0.0 and not ability_immune:
-				want_frozen = true
-			else:
-				_tag_freeze_timer = 0.0
-				_tag_freeze_cd = GameState.TAG_FREEZE_COOLDOWN
-				want_frozen = false
-		elif _tag_freeze_cd > 0.0:
-			_tag_freeze_cd = maxf(0.0, _tag_freeze_cd - delta)
-			want_frozen = false
-		else:
-			if observed and not ability_immune:
-				_tag_freeze_timer = GameState.TAG_FREEZE_DURATION
-				want_frozen = true
+	var best_hud_frz := 0.0
+	var best_hud_cd := 0.0
 
-		GameState.tag_freeze_remaining = _tag_freeze_timer
-		GameState.tag_freeze_cooldown = _tag_freeze_cd
-		if want_frozen != _entity_currently_frozen:
-			_entity_currently_frozen = want_frozen
-			_rpc_set_entity_frozen.rpc(_entity_peer_id, want_frozen)
-			_rpc_sync_timer.rpc(GameState.phase_timer, GameState.is_last_shooter_alert, _tag_freeze_timer, _tag_freeze_cd)
-	else:
-		# Clásico: continuous freeze while observed
-		if _entity_currently_gaze_slowed:
-			_entity_currently_gaze_slowed = false
-			_rpc_set_entity_gaze_slowed.rpc(_entity_peer_id, false)
-		var want_frozen := observed and not ability_immune
-		if want_frozen != _entity_currently_frozen:
-			_entity_currently_frozen = want_frozen
-			_rpc_set_entity_frozen.rpc(_entity_peer_id, want_frozen)
+	for eid in _entity_peer_ids:
+		if not spawned_players.has(eid):
+			continue
+		var entity := spawned_players[eid] as PlayerController
+		if entity == null or not entity.is_alive:
+			continue
+
+		var entity_points := entity.get_los_sample_points()
+		var observed := false
+		var observer_pid := 0
+
+		for pid_var in spawned_players.keys():
+			var pid: int = int(pid_var)
+			if _entity_peer_ids.has(pid):
+				continue
+			var shooter := spawned_players[pid] as PlayerController
+			if shooter == null or not shooter.is_alive or shooter.is_downed or shooter.role != GameState.Role.SHOOTER:
+				continue
+			# In Apagón / Apagón Pilla-Pilla, you ONLY affect the Entity if your tactical flashlight is ON!
+			if GameState.is_blackout_mode() and not shooter.flashlight_on:
+				continue
+
+			var eye_pos := shooter.get_eye_position()
+			var cam_basis := shooter.get_look_basis()
+			var forward := -cam_basis.z
+			var right := cam_basis.x
+			var up := cam_basis.y
+
+			for target_pt in entity_points:
+				var to_target := target_pt - eye_pos
+				var dist := to_target.length()
+				if dist < 0.1 or dist > LOS_MAX_DISTANCE:
+					continue
+				var dir := to_target / dist
+				var fwd_dot := dir.dot(forward)
+				if fwd_dot <= 0.0:
+					continue
+
+				# Focused elliptical central vision cone (keeps peripheral edges fair for Entity flanks)
+				var nx := absf(atan2(dir.dot(right), fwd_dot)) / LOS_HALF_HFOV_RAD
+				var ny := absf(atan2(dir.dot(up), fwd_dot)) / LOS_HALF_VFOV_RAD
+				if (nx * nx + ny * ny) > 1.0:
+					continue
+
+				# Raycast against World walls (Layer 1) only
+				var query := PhysicsRayQueryParameters3D.create(eye_pos, target_pt, 1)
+				var wall_hit := space_state.intersect_ray(query)
+				if wall_hit.is_empty():
+					observed = true
+					observer_pid = pid
+					break
+
+			if observed:
+				break
+
+		var ability_immune := (entity._freeze_immune_timer > 0.0) or (entity._cloak_timer > 0.0)
+		var cur_frozen: bool = bool(_entity_frozen_map.get(eid, false))
+		var cur_slowed: bool = bool(_entity_gaze_slow_map.get(eid, false))
+		var t_frz: float = float(_entity_tag_frz_map.get(eid, 0.0))
+		var t_cd: float = float(_entity_tag_cd_map.get(eid, 0.0))
+
+		if gaze_mode == GameState.EntityGazeMode.EASY_SLOW_100:
+			if cur_frozen:
+				_entity_frozen_map[eid] = false
+				_rpc_set_entity_frozen.rpc(eid, false)
+			_entity_tag_frz_map[eid] = 0.0
+			_entity_tag_cd_map[eid] = 0.0
+			var want_slow := observed and not ability_immune
+			if want_slow != cur_slowed:
+				_entity_gaze_slow_map[eid] = want_slow
+				_rpc_set_entity_gaze_slowed.rpc(eid, want_slow)
+				if want_slow and observer_pid != 0:
+					NetworkManager.record_stat_add(observer_pid, "freezes", 1)
+		elif gaze_mode == GameState.EntityGazeMode.HARD_FREEZE_2S:
+			if cur_slowed:
+				_entity_gaze_slow_map[eid] = false
+				_rpc_set_entity_gaze_slowed.rpc(eid, false)
+			var want_frozen := false
+			if t_frz > 0.0:
+				t_frz = maxf(0.0, t_frz - delta)
+				if t_frz > 0.0 and not ability_immune:
+					want_frozen = true
+				else:
+					t_frz = 0.0
+					t_cd = GameState.TAG_FREEZE_COOLDOWN
+					want_frozen = false
+			elif t_cd > 0.0:
+				t_cd = maxf(0.0, t_cd - delta)
+				want_frozen = false
+			else:
+				if observed and not ability_immune:
+					t_frz = GameState.TAG_FREEZE_DURATION
+					want_frozen = true
+
+			_entity_tag_frz_map[eid] = t_frz
+			_entity_tag_cd_map[eid] = t_cd
+			best_hud_frz = maxf(best_hud_frz, t_frz)
+			best_hud_cd = maxf(best_hud_cd, t_cd)
+			if want_frozen != cur_frozen:
+				_entity_frozen_map[eid] = want_frozen
+				_rpc_set_entity_frozen.rpc(eid, want_frozen)
+				if want_frozen and observer_pid != 0:
+					NetworkManager.record_stat_add(observer_pid, "freezes", 1)
+				_rpc_sync_timer.rpc(GameState.phase_timer, GameState.is_last_shooter_alert, best_hud_frz, best_hud_cd, GameState.blackout_xray_on)
+		else:
+			if cur_slowed:
+				_entity_gaze_slow_map[eid] = false
+				_rpc_set_entity_gaze_slowed.rpc(eid, false)
+			var want_frozen := observed and not ability_immune
+			if want_frozen != cur_frozen:
+				_entity_frozen_map[eid] = want_frozen
+				_rpc_set_entity_frozen.rpc(eid, want_frozen)
+				if want_frozen and observer_pid != 0:
+					NetworkManager.record_stat_add(observer_pid, "freezes", 1)
+
+	_tag_freeze_timer = best_hud_frz
+	_tag_freeze_cd = best_hud_cd
+	GameState.tag_freeze_remaining = best_hud_frz
+	GameState.tag_freeze_cooldown = best_hud_cd
+	_entity_currently_frozen = bool(_entity_frozen_map.get(_entity_peer_id, false))
+	_entity_currently_gaze_slowed = bool(_entity_gaze_slow_map.get(_entity_peer_id, false))
 
 
 @rpc("authority", "call_local", "reliable")
@@ -635,14 +795,30 @@ func _spawn_solo_practice_dummies() -> void:
 func request_shooter_fire(origin: Vector3, shot_dir: Vector3, muzzle_pos: Vector3) -> void:
 	if not NetworkManager.is_host():
 		return
+	var shooter_id := multiplayer.get_remote_sender_id()
+	if shooter_id == 0:
+		shooter_id = 1
+	_host_resolve_shot(shooter_id, origin, shot_dir, muzzle_pos)
+
+
+func host_execute_bot_fire(bot_id: int, origin: Vector3, shot_dir: Vector3) -> void:
+	if not NetworkManager.is_host():
+		return
+	var muzzle := origin + shot_dir.normalized() * 0.55
+	var wdef := GameState.get_weapon_def()
+	var pellets: int = int(wdef.get("pellets", 1))
+	for _i in range(pellets):
+		var sdir := shot_dir
+		if pellets > 1:
+			sdir = (shot_dir + Vector3(randf_range(-0.07, 0.07), randf_range(-0.05, 0.05), randf_range(-0.07, 0.07))).normalized()
+		_host_resolve_shot(bot_id, origin, sdir, muzzle)
+
+
+func _host_resolve_shot(shooter_id: int, origin: Vector3, shot_dir: Vector3, muzzle_pos: Vector3) -> void:
 	if GameState.current_phase != GameState.MatchPhase.LIVE:
 		return
 	if GameState.is_no_shoot_mode():
 		return
-
-	var shooter_id := multiplayer.get_remote_sender_id()
-	if shooter_id == 0:
-		shooter_id = 1
 	if not spawned_players.has(shooter_id):
 		return
 	var shooter := spawned_players[shooter_id] as PlayerController
@@ -707,18 +883,19 @@ func _host_apply_bullet_hit(
 		return
 
 	# Coop Beacons: friendly fire OFF between teammates!
-	if GameState.game_mode == GameState.GameMode.COOP_BEACONS and victim.role == GameState.Role.SHOOTER and not (NetworkManager.transport_mode == GameState.TransportMode.SOLO_PRACTICE and victim.peer_id >= 9000):
+	if GameState.game_mode == GameState.GameMode.COOP_BEACONS and victim.role == GameState.Role.SHOOTER and not (_is_free_practice() and victim.peer_id >= 9000):
 		_rpc_shot_vfx.rpc(shooter.peer_id, muzzle_pos, hit_pos, hit_normal, "sky", 0)
 		return
 
-	var dmg := 100 if GameState.game_mode == GameState.GameMode.ONE_BULLET else (HEADSHOT_DAMAGE if is_headshot else BODY_SHOT_DAMAGE)
+	var wdef := GameState.get_weapon_def()
+	var dmg := 100 if GameState.game_mode == GameState.GameMode.ONE_BULLET else (int(wdef.get("head_dmg", HEADSHOT_DAMAGE)) if is_headshot else int(wdef.get("body_dmg", BODY_SHOT_DAMAGE)))
 	victim.health = maxi(0, victim.health - dmg)
 	var hit_kind := "headshot" if is_headshot else "body"
 	_rpc_shot_vfx.rpc(shooter.peer_id, muzzle_pos, hit_pos, hit_normal, hit_kind, dmg)
 	_rpc_update_health.rpc(victim.peer_id, victim.health)
 
 	if victim.health <= 0:
-		if NetworkManager.transport_mode == GameState.TransportMode.SOLO_PRACTICE and victim.peer_id >= 9000:
+		if _is_free_practice() and victim.peer_id >= 9000:
 			victim.set_dead_state()
 			var lp := get_local_player()
 			if lp != null:
@@ -963,19 +1140,28 @@ func _rpc_ability_fx(caster_id: int, ability_id: String, origin: Vector3, fx_col
 func request_entity_melee(origin: Vector3, look_dir: Vector3) -> void:
 	if not NetworkManager.is_host():
 		return
-	if GameState.current_phase != GameState.MatchPhase.LIVE:
-		return
-
 	var entity_id := multiplayer.get_remote_sender_id()
 	if entity_id == 0:
 		entity_id = 1
+	_host_resolve_entity_melee(entity_id, origin, look_dir)
+
+
+func host_execute_bot_melee(bot_id: int, origin: Vector3, look_dir: Vector3) -> void:
+	if not NetworkManager.is_host():
+		return
+	_host_resolve_entity_melee(bot_id, origin, look_dir)
+
+
+func _host_resolve_entity_melee(entity_id: int, origin: Vector3, look_dir: Vector3) -> void:
+	if GameState.current_phase != GameState.MatchPhase.LIVE:
+		return
 	if not spawned_players.has(entity_id):
 		return
 	var entity := spawned_players[entity_id] as PlayerController
 	if not entity.is_alive or entity.role != GameState.Role.ENTITY:
 		return
-	# Strictly block melee if Entity is currently observed/frozen
-	if entity.is_frozen or _entity_currently_frozen:
+	# Strictly block melee if this Entity is currently observed/frozen
+	if entity.is_frozen or bool(_entity_frozen_map.get(entity_id, false)):
 		return
 
 	_rpc_entity_melee_anim.rpc(entity_id)
@@ -1014,7 +1200,7 @@ func request_entity_melee(origin: Vector3, look_dir: Vector3) -> void:
 		best_victim = candidate
 
 	if best_victim != null:
-		if NetworkManager.transport_mode == GameState.TransportMode.SOLO_PRACTICE and best_victim.peer_id >= 9000:
+		if _is_free_practice() and best_victim.peer_id >= 9000:
 			best_victim.health = 0
 			_rpc_update_health.rpc(best_victim.peer_id, 0)
 			var vpos := best_victim.global_position + Vector3(0.0, 1.2, 0.0)
@@ -1028,6 +1214,11 @@ func request_entity_melee(origin: Vector3, look_dir: Vector3) -> void:
 		elif GameState.game_mode == GameState.GameMode.HOT_POTATO:
 			# Hot Potato: instant role swap! Tagged Runner becomes the new Entity with 1.8s grace lock
 			_entity_peer_id = best_victim.peer_id
+			_entity_peer_ids = [best_victim.peer_id]
+			_entity_frozen_map.clear()
+			_entity_gaze_slow_map.clear()
+			_entity_tag_frz_map.clear()
+			_entity_tag_cd_map.clear()
 			_entity_currently_frozen = false
 			_tag_freeze_timer = 0.0
 			_tag_freeze_cd = 0.0
@@ -1045,6 +1236,86 @@ func request_entity_melee(origin: Vector3, look_dir: Vector3) -> void:
 			best_victim.health = 0
 			_rpc_update_health.rpc(best_victim.peer_id, 0)
 			_host_handle_player_death(best_victim.peer_id, entity_id, false, true)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func request_spawn_ping(pos: Vector3, kind: String) -> void:
+	if not NetworkManager.is_host():
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	var now_ms := Time.get_ticks_msec()
+	if now_ms - int(_ping_cooldowns.get(sender_id, 0)) < 1100:
+		return
+	_ping_cooldowns[sender_id] = now_ms
+	var sender_name := str(NetworkManager.players.get(sender_id, {}).get("name", "Jugador"))
+	_rpc_spawn_ping.rpc(sender_id, sender_name, pos, kind)
+
+
+@rpc("authority", "call_local", "reliable")
+func _rpc_spawn_ping(_sender_id: int, sender_name: String, pos: Vector3, kind: String) -> void:
+	var is_danger := (kind == "entity")
+	var col := Color(1.0, 0.24, 0.30) if is_danger else Color(0.28, 0.92, 1.0)
+	var holder := Node3D.new()
+	vfx_container.add_child(holder)
+	holder.global_position = pos
+
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(col.r, col.g, col.b, 0.58)
+	mat.emission_enabled = true
+	mat.emission = col
+	mat.emission_energy_multiplier = 2.6
+
+	var beam := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.05
+	cyl.bottom_radius = 0.14
+	cyl.height = 3.2
+	cyl.radial_segments = 12
+	beam.mesh = cyl
+	beam.position = Vector3(0.0, 1.6, 0.0)
+	beam.material_override = mat
+	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(beam)
+
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.32
+	tm.outer_radius = 0.44
+	ring.mesh = tm
+	ring.position = Vector3(0.0, 0.08, 0.0)
+	ring.material_override = mat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(ring)
+
+	var lbl := Label3D.new()
+	lbl.position = Vector3(0.0, 2.35, 0.0)
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.no_depth_test = true
+	lbl.font_size = 44
+	lbl.outline_size = 10
+	lbl.modulate = col
+	lbl.text = ("⚠ ¡ENTE AQUÍ! (%s)" % sender_name) if is_danger else ("📍 %s" % sender_name)
+	holder.add_child(lbl)
+
+	var sfx := AudioStreamPlayer3D.new()
+	sfx.stream = SfxSynth.get_sound("ping_chime")
+	sfx.bus = &"SFX"
+	sfx.volume_db = -3.0
+	sfx.max_distance = 55.0
+	holder.add_child(sfx)
+	sfx.play()
+
+	var tw := holder.create_tween()
+	tw.tween_interval(3.9)
+	tw.tween_property(mat, "albedo_color:a", 0.0, 0.6)
+	tw.parallel().tween_property(lbl, "modulate:a", 0.0, 0.6)
+	tw.tween_callback(holder.queue_free)
+	if is_danger:
+		killfeed_event.emit("⚠ %s marcó al ENTE" % sender_name, Color(1.0, 0.42, 0.45))
 
 
 @rpc("authority", "call_local", "unreliable")
@@ -1071,7 +1342,8 @@ func _rpc_shot_vfx(shooter_id: int, muzzle_pos: Vector3, end_pos: Vector3, hit_n
 	var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
 	if shooter_id != local_id and spawned_players.has(shooter_id):
 		var shooter := spawned_players[shooter_id] as PlayerController
-		shooter.play_world_sfx("pistol_distant", -4.0)
+		var wsfx := str(GameState.get_weapon_def().get("sfx", "pistol"))
+		shooter.play_world_sfx("pistol_distant" if wsfx == "pistol" else wsfx, -4.0)
 
 	if shooter_id == local_id and hit_kind != "wall" and hit_kind != "sky":
 		var local_p := get_local_player()
@@ -1099,6 +1371,10 @@ func _host_handle_player_death(victim_id: int, killer_id: int, is_headshot: bool
 	var killer_is_shooter := spawned_players.has(killer_id) and (spawned_players[killer_id] as PlayerController).role == GameState.Role.SHOOTER
 	_last_shooter_killed_by_shooter = killer_is_shooter
 	_last_killer_peer_id = killer_id
+	NetworkManager.record_stat_add(killer_id, "kills", 1)
+	if is_headshot:
+		NetworkManager.record_stat_add(killer_id, "headshots", 1)
+	NetworkManager.record_stat_add(victim_id, "deaths", 1)
 	_rpc_on_player_killed.rpc(victim_id, killer_id, is_headshot, is_melee)
 	_host_evaluate_round_outcome()
 
@@ -1144,11 +1420,18 @@ func _host_evaluate_round_outcome() -> void:
 		if p.role == GameState.Role.SHOOTER and p.is_alive and not p.is_downed:
 			active_shooters.append(pid)
 
-	# Case 1: All Shooters/Runners are caught/dead/downed -> The Entity wins the round!
+	# Case 1: All Shooters/Runners are caught/dead/downed -> The Entity (or Entities!) win the round!
 	if active_shooters.is_empty():
-		if _entity_peer_id != 0 and NetworkManager.players.has(_entity_peer_id):
+		var alive_entities: Array[int] = []
+		for eid in _entity_peer_ids:
+			if NetworkManager.players.has(eid):
+				alive_entities.append(eid)
+		if alive_entities.size() == 1:
 			var win_msg := "EL ENTE PILLÓ A TODOS" if GameState.is_tag_rules_mode() else ("EL ENTE DERRIBÓ AL EQUIPO" if GameState.game_mode == GameState.GameMode.COOP_BEACONS else "EL ENTE ELIMINÓ A TODOS")
-			_host_award_round_win(_entity_peer_id, win_msg)
+			_host_award_round_win(alive_entities[0], win_msg)
+		elif alive_entities.size() >= 2:
+			var win_msg := "LOS ENTES PILLARON A TODOS" if GameState.is_tag_rules_mode() else "LOS ENTES ELIMINARON A TODOS"
+			_host_award_team_win(alive_entities, win_msg, true)
 		else:
 			_host_end_round_draw("RONDA TERMINADA")
 		return
@@ -1196,8 +1479,14 @@ func _host_handle_round_timeout() -> void:
 		return
 
 	if GameState.game_mode == GameState.GameMode.COOP_BEACONS:
-		if _entity_peer_id != 0 and NetworkManager.players.has(_entity_peer_id):
-			_host_award_round_win(_entity_peer_id, "SE AGOTÓ EL TIEMPO DE LAS BALIZAS")
+		var alive_ents: Array[int] = []
+		for eid in _entity_peer_ids:
+			if NetworkManager.players.has(eid):
+				alive_ents.append(eid)
+		if alive_ents.size() == 1:
+			_host_award_round_win(alive_ents[0], "SE AGOTÓ EL TIEMPO DE LAS BALIZAS")
+		elif alive_ents.size() >= 2:
+			_host_award_team_win(alive_ents, "SE AGOTÓ EL TIEMPO DE LAS BALIZAS", true)
 		else:
 			_host_end_round_draw("TIEMPO AGOTADO")
 		return
@@ -1231,24 +1520,25 @@ func _host_handle_round_timeout() -> void:
 		_host_end_round_draw("TIEMPO AGOTADO — EMPATE")
 
 
-func _host_award_team_win(winner_ids: Array[int], reason: String) -> void:
+func _host_award_team_win(winner_ids: Array[int], reason: String, is_entity_team: bool = false) -> void:
 	if winner_ids.is_empty():
 		_host_end_round_draw("TIEMPO AGOTADO")
 		return
+	var goal := GameState.ENTITY_ROUNDS_TO_WIN if (is_entity_team and GameState.does_entity_win_at_five()) else GameState.rounds_to_win
 	var names: Array[String] = []
 	var match_winner_id := 0
 	for sid in winner_ids:
 		if NetworkManager.players.has(sid):
 			NetworkManager.players[sid]["score"] = int(NetworkManager.players[sid].get("score", 0)) + 1
 			names.append(str(NetworkManager.players[sid].get("name", "Jugador")))
-			if int(NetworkManager.players[sid]["score"]) >= GameState.rounds_to_win and match_winner_id == 0:
+			if int(NetworkManager.players[sid]["score"]) >= goal and match_winner_id == 0:
 				match_winner_id = sid
 	var scores_dict := _collect_scores_dict()
 	if match_winner_id != 0:
 		var wname: String = str(NetworkManager.players[match_winner_id].get("name", "Jugador"))
-		_rpc_match_ended.rpc(match_winner_id, wname, scores_dict, GameState.rounds_to_win)
+		_rpc_match_ended.rpc(match_winner_id, wname, scores_dict, goal, NetworkManager.match_stats)
 	else:
-		_rpc_round_ended.rpc(" + ".join(names), reason, scores_dict, GameState.rounds_to_win)
+		_rpc_round_ended.rpc(" + ".join(names), reason, scores_dict, goal)
 
 
 func _host_award_round_win(winner_peer_id: int, reason: String) -> void:
@@ -1259,11 +1549,11 @@ func _host_award_round_win(winner_peer_id: int, reason: String) -> void:
 	var scores_dict := _collect_scores_dict()
 
 	# In PvP+Entity modes, the Entity wins the match upon reaching 5 points; Shooters use Host's rounds_to_win
-	var is_entity_winner := (winner_peer_id == _entity_peer_id)
+	var is_entity_winner := _entity_peer_ids.has(winner_peer_id)
 	var win_goal := GameState.ENTITY_ROUNDS_TO_WIN if (GameState.does_entity_win_at_five() and is_entity_winner) else GameState.rounds_to_win
 
 	if winner_score >= win_goal:
-		_rpc_match_ended.rpc(winner_peer_id, winner_name, scores_dict, win_goal)
+		_rpc_match_ended.rpc(winner_peer_id, winner_name, scores_dict, win_goal, NetworkManager.match_stats)
 	else:
 		_rpc_round_ended.rpc(winner_name, reason, scores_dict, win_goal)
 
@@ -1291,7 +1581,7 @@ func _rpc_round_ended(winner_name: String, reason: String, scores_dict: Dictiona
 
 
 @rpc("authority", "call_local", "reliable")
-func _rpc_match_ended(winner_peer_id: int, winner_name: String, scores_dict: Dictionary, target_goal: int = -1) -> void:
+func _rpc_match_ended(winner_peer_id: int, winner_name: String, scores_dict: Dictionary, target_goal: int = -1, stats_dict: Dictionary = {}) -> void:
 	GameState.current_phase = GameState.MatchPhase.MATCH_END
 	GameState.phase_timer = 0.0
 	_apply_scores_dict(scores_dict)
@@ -1302,10 +1592,11 @@ func _rpc_match_ended(winner_peer_id: int, winner_name: String, scores_dict: Dic
 	var goal_n := GameState.rounds_to_win if target_goal <= 0 else target_goal
 	hud_message.emit(
 		"🏆 ¡%s GANA LA PARTIDA!" % winner_name.to_upper(),
-		"Alcanzó %d / %d puntos · Pulsa ESC para volver al lobby o revancha" % [winner_score, goal_n],
+		"Alcanzó %d / %d puntos" % [winner_score, goal_n],
 		Color(1.0, 0.85, 0.25)
 	)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	match_ended_stats.emit(winner_peer_id, winner_name, scores_dict, stats_dict, goal_n)
 	match_state_changed.emit()
 
 
@@ -1591,7 +1882,7 @@ func _host_tick_special_modes(delta: float) -> void:
 				_coop_revive_prog[d_pid] = maxf(0.0, float(_coop_revive_prog.get(d_pid, 0.0)) - delta * 0.5)
 
 		# 3. Check 5/5 Beacons Victory!
-		if done_count >= GameState.COOP_BEACONS_TOTAL and NetworkManager.transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+		if done_count >= GameState.COOP_BEACONS_TOTAL and not _is_free_practice():
 			var team_ids: Array[int] = []
 			for pid_v in spawned_players.keys():
 				var p := spawned_players[int(pid_v)] as PlayerController
@@ -1635,7 +1926,7 @@ func _host_tick_special_modes(delta: float) -> void:
 			leader_prog = clampf(new_s / GameState.CURSED_HILL_GOAL_SECONDS, 0.0, 1.0)
 			var cname: String = str(NetworkManager.players.get(cap_id, {}).get("name", "Pistolero"))
 			hill_msg = "👑 %s CAPTURANDO: %.1f / %.0fs · ROTA EN %.0fs" % [cname.to_upper(), new_s, GameState.CURSED_HILL_GOAL_SECONDS, _hill_rotate_timer]
-			if new_s >= GameState.CURSED_HILL_GOAL_SECONDS and NetworkManager.transport_mode != GameState.TransportMode.SOLO_PRACTICE:
+			if new_s >= GameState.CURSED_HILL_GOAL_SECONDS and not _is_free_practice():
 				_host_award_round_win(cap_id, "DOMINÓ LA ZONA MALDITA (25s)")
 				return
 		elif inside_ids.size() >= 2:
@@ -1652,6 +1943,7 @@ func _host_tick_special_modes(delta: float) -> void:
 @rpc("authority", "call_local", "reliable")
 func _rpc_hot_potato_swap(old_entity_id: int, new_entity_id: int, new_timer: float) -> void:
 	_entity_peer_id = new_entity_id
+	_entity_peer_ids = [new_entity_id]
 	_entity_currently_frozen = false
 	_entity_currently_gaze_slowed = false
 	GameState.phase_timer = new_timer

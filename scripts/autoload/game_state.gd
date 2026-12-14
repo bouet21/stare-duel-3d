@@ -3,6 +3,8 @@ extends Node
 signal video_settings_changed
 signal audio_settings_changed
 signal controls_changed
+signal crosshair_settings_changed
+signal voice_settings_changed
 
 enum Role {
 	SHOOTER = 0,
@@ -57,8 +59,65 @@ enum TransportMode {
 	SOLO_PRACTICE = 3,
 }
 
+enum WeaponType {
+	USPS = 0,
+	DEAGLE = 1,
+	SHOTGUN = 2,
+}
+
+const WEAPON_DEFS: Array[Dictionary] = [
+	{
+		"id": 0,
+		"name": "USP-S",
+		"body_dmg": 20,
+		"head_dmg": 50,
+		"mag_size": 12,
+		"fire_cd": 0.20,
+		"reload_time": 1.65,
+		"pellets": 1,
+		"spread_mult": 1.0,
+		"recoil_deg": 1.15,
+		"sfx": "pistol",
+	},
+	{
+		"id": 1,
+		"name": "Desert Eagle",
+		"body_dmg": 45,
+		"head_dmg": 100,
+		"mag_size": 7,
+		"fire_cd": 0.42,
+		"reload_time": 2.10,
+		"pellets": 1,
+		"spread_mult": 1.25,
+		"recoil_deg": 3.4,
+		"sfx": "deagle",
+	},
+	{
+		"id": 2,
+		"name": "Escopeta Recortada",
+		"body_dmg": 12,
+		"head_dmg": 22,
+		"mag_size": 4,
+		"fire_cd": 0.78,
+		"reload_time": 2.25,
+		"pellets": 7,
+		"spread_mult": 4.2,
+		"recoil_deg": 4.2,
+		"sfx": "shotgun",
+	},
+]
+
+const CROSSHAIR_COLORS: Array[Dictionary] = [
+	{"name": "Verde CS2", "color": Color(0.22, 1.0, 0.45)},
+	{"name": "Cian Neón", "color": Color(0.22, 0.92, 1.0)},
+	{"name": "Blanco", "color": Color(1.0, 1.0, 1.0)},
+	{"name": "Amarillo", "color": Color(1.0, 0.90, 0.18)},
+	{"name": "Rojo", "color": Color(1.0, 0.22, 0.26)},
+	{"name": "Magenta", "color": Color(1.0, 0.30, 0.88)},
+]
+
 const SETTINGS_PATH: String = "user://settings.cfg"
-const MAX_PLAYERS: int = 3
+const MAX_PLAYERS: int = 6
 const ENTITY_ROUNDS_TO_WIN: int = 5
 const FREEZE_TIME_SECONDS: float = 3.0
 const ROUND_TIME_SECONDS: float = 90.0
@@ -94,6 +153,17 @@ var saved_glove_skin: int = 0
 # Audio volumes (0.0 .. 1.0 linear, persisted in user://settings.cfg)
 var sfx_volume: float = 0.85
 var music_volume: float = 0.45
+var voice_volume: float = 1.0
+var voice_mode: int = 0 # 0 = Push-to-Talk [V], 1 = Voz abierta, 2 = Silenciado
+var voice_proximity: bool = true
+
+# CS2-style Crosshair Editor preferences (persisted in user://settings.cfg)
+var crosshair_color_idx: int = 0
+var crosshair_size: float = 7.0
+var crosshair_thickness: float = 2.0
+var crosshair_gap: float = 4.0
+var crosshair_dot: bool = false
+var crosshair_dynamic: bool = true
 
 # Video & performance preferences (0 = Unlimited FPS)
 var fps_limit: int = 0
@@ -118,6 +188,9 @@ const REBINDABLE_ACTIONS: Array[Dictionary] = [
 	{"action": &"reload", "label": "Recargar", "type": "key", "default": KEY_R},
 	{"action": &"use_ability", "label": "Habilidad", "type": "key", "default": KEY_E},
 	{"action": &"toggle_flashlight", "label": "Linterna", "type": "mouse", "default": MOUSE_BUTTON_RIGHT},
+	{"action": &"inspect_weapon", "label": "Inspeccionar arma", "type": "key", "default": KEY_F},
+	{"action": &"ping_3d", "label": "Ping 3D rápido", "type": "key", "default": KEY_Z},
+	{"action": &"voice_ptt", "label": "Hablar (Voz PTT)", "type": "key", "default": KEY_V},
 	{"action": &"scoreboard", "label": "Marcador", "type": "key", "default": KEY_TAB},
 ]
 
@@ -129,6 +202,13 @@ var entity_gaze_mode: int = EntityGazeMode.CLASSIC_STARE
 var entity_select_mode: int = EntitySelectMode.RANDOM_EACH_ROUND
 var chosen_entity_peer_id: int = 0
 var selected_map_id: int = 0
+var entity_count: int = 1
+var selected_weapon: int = WeaponType.USPS
+var bot_fill_count: int = 0
+var mut_low_gravity: bool = false
+var mut_hyper_speed: bool = false
+var mut_fast_abilities: bool = false
+var mut_big_heads: bool = false
 
 # Live match state
 var current_phase: int = MatchPhase.LOBBY
@@ -181,7 +261,7 @@ func get_default_entity_gaze_mode(mode: int = -1) -> int:
 
 
 func _setup_audio_buses() -> void:
-	for bname in [&"SFX", &"Music"]:
+	for bname in [&"SFX", &"Music", &"Voice"]:
 		if AudioServer.get_bus_index(bname) == -1:
 			var idx := AudioServer.bus_count
 			AudioServer.add_bus(idx)
@@ -199,7 +279,49 @@ func apply_audio_settings() -> void:
 	if mus_idx >= 0:
 		AudioServer.set_bus_mute(mus_idx, music_volume <= 0.005)
 		AudioServer.set_bus_volume_db(mus_idx, linear_to_db(maxf(music_volume, 0.001)))
+	var vox_idx := AudioServer.get_bus_index(&"Voice")
+	if vox_idx >= 0:
+		AudioServer.set_bus_mute(vox_idx, voice_volume <= 0.005)
+		AudioServer.set_bus_volume_db(vox_idx, linear_to_db(maxf(voice_volume, 0.001)))
 	audio_settings_changed.emit()
+
+
+func set_voice_volume(v: float) -> void:
+	voice_volume = clampf(v, 0.0, 1.5)
+	apply_audio_settings()
+	voice_settings_changed.emit()
+	save_user_settings()
+
+
+func get_weapon_def(weapon_id: int = -1) -> Dictionary:
+	var wid := selected_weapon if weapon_id < 0 else weapon_id
+	return WEAPON_DEFS[clampi(wid, 0, WEAPON_DEFS.size() - 1)]
+
+
+func get_crosshair_color() -> Color:
+	return CROSSHAIR_COLORS[clampi(crosshair_color_idx, 0, CROSSHAIR_COLORS.size() - 1)]["color"]
+
+
+func get_match_options_dict() -> Dictionary:
+	return {
+		"entity_count": entity_count,
+		"selected_weapon": selected_weapon,
+		"bot_fill_count": bot_fill_count,
+		"mut_low_gravity": mut_low_gravity,
+		"mut_hyper_speed": mut_hyper_speed,
+		"mut_fast_abilities": mut_fast_abilities,
+		"mut_big_heads": mut_big_heads,
+	}
+
+
+func apply_match_options_dict(opts: Dictionary) -> void:
+	entity_count = clampi(int(opts.get("entity_count", 1)), 1, 2)
+	selected_weapon = clampi(int(opts.get("selected_weapon", 0)), 0, WEAPON_DEFS.size() - 1)
+	bot_fill_count = clampi(int(opts.get("bot_fill_count", 0)), 0, 5)
+	mut_low_gravity = bool(opts.get("mut_low_gravity", false))
+	mut_hyper_speed = bool(opts.get("mut_hyper_speed", false))
+	mut_fast_abilities = bool(opts.get("mut_fast_abilities", false))
+	mut_big_heads = bool(opts.get("mut_big_heads", false))
 
 
 func set_sfx_volume(v: float) -> void:
@@ -239,6 +361,15 @@ func load_user_settings() -> void:
 	glow_enabled = bool(cfg.get_value("graphics", "glow_enabled", true))
 	sfx_volume = clampf(float(cfg.get_value("audio", "sfx_volume", 0.85)), 0.0, 1.0)
 	music_volume = clampf(float(cfg.get_value("audio", "music_volume", 0.45)), 0.0, 1.0)
+	voice_volume = clampf(float(cfg.get_value("audio", "voice_volume", 1.0)), 0.0, 1.5)
+	voice_mode = clampi(int(cfg.get_value("audio", "voice_mode", 0)), 0, 2)
+	voice_proximity = bool(cfg.get_value("audio", "voice_proximity", true))
+	crosshair_color_idx = clampi(int(cfg.get_value("crosshair", "color_idx", 0)), 0, CROSSHAIR_COLORS.size() - 1)
+	crosshair_size = clampf(float(cfg.get_value("crosshair", "size", 7.0)), 3.0, 16.0)
+	crosshair_thickness = clampf(float(cfg.get_value("crosshair", "thickness", 2.0)), 1.0, 5.0)
+	crosshair_gap = clampf(float(cfg.get_value("crosshair", "gap", 4.0)), 0.0, 14.0)
+	crosshair_dot = bool(cfg.get_value("crosshair", "dot", false))
+	crosshair_dynamic = bool(cfg.get_value("crosshair", "dynamic", true))
 
 	# Restore saved custom keybinds
 	for spec in REBINDABLE_ACTIONS:
@@ -285,6 +416,15 @@ func save_user_settings() -> void:
 	cfg.set_value("graphics", "glow_enabled", glow_enabled)
 	cfg.set_value("audio", "sfx_volume", sfx_volume)
 	cfg.set_value("audio", "music_volume", music_volume)
+	cfg.set_value("audio", "voice_volume", voice_volume)
+	cfg.set_value("audio", "voice_mode", voice_mode)
+	cfg.set_value("audio", "voice_proximity", voice_proximity)
+	cfg.set_value("crosshair", "color_idx", crosshair_color_idx)
+	cfg.set_value("crosshair", "size", crosshair_size)
+	cfg.set_value("crosshair", "thickness", crosshair_thickness)
+	cfg.set_value("crosshair", "gap", crosshair_gap)
+	cfg.set_value("crosshair", "dot", crosshair_dot)
+	cfg.set_value("crosshair", "dynamic", crosshair_dynamic)
 
 	for spec in REBINDABLE_ACTIONS:
 		var act: StringName = spec["action"]
@@ -413,7 +553,14 @@ func _setup_input_actions() -> void:
 	_ensure_key_action(&"toggle_flashlight", [KEY_L])
 	_ensure_key_action(&"scoreboard", [KEY_TAB])
 	_ensure_key_action(&"pause_menu", [KEY_ESCAPE])
-	_ensure_key_action(&"debug_toggle_role", [KEY_F])
+	_ensure_key_action(&"inspect_weapon", [KEY_F])
+	_ensure_key_action(&"debug_toggle_role", [KEY_G])
+	_ensure_key_action(&"weapon_primary", [KEY_1])
+	_ensure_key_action(&"weapon_knife", [KEY_2])
+	_ensure_key_action(&"ping_3d", [KEY_Z])
+	_ensure_mouse_action(&"ping_3d", [MOUSE_BUTTON_MIDDLE])
+	_ensure_key_action(&"chat_open", [KEY_T])
+	_ensure_key_action(&"voice_ptt", [KEY_V])
 	_ensure_all_gamepad_bindings()
 
 
@@ -431,6 +578,9 @@ func _ensure_all_gamepad_bindings() -> void:
 	_ensure_joy_button_action(&"use_ability", [JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_Y])
 	_ensure_joy_axis_action(&"toggle_flashlight", JOY_AXIS_TRIGGER_LEFT, 1.0, 0.35)
 	_ensure_joy_button_action(&"toggle_flashlight", [JOY_BUTTON_DPAD_UP])
+	_ensure_joy_button_action(&"weapon_primary", [JOY_BUTTON_DPAD_LEFT])
+	_ensure_joy_button_action(&"weapon_knife", [JOY_BUTTON_DPAD_RIGHT])
+	_ensure_joy_button_action(&"ping_3d", [JOY_BUTTON_RIGHT_STICK])
 	_ensure_joy_button_action(&"scoreboard", [JOY_BUTTON_BACK])
 	_ensure_joy_button_action(&"pause_menu", [JOY_BUTTON_START])
 	_ensure_joy_button_action(&"debug_toggle_role", [JOY_BUTTON_DPAD_DOWN])

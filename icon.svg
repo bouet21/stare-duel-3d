@@ -1,10 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="20" fill="#12151c"/>
-  <path d="M18 64 C34 34, 94 34, 110 64 C94 94, 34 94, 18 64 Z" fill="none" stroke="#e63946" stroke-width="6"/>
-  <circle cx="64" cy="64" r="18" fill="#e63946"/>
-  <circle cx="64" cy="64" r="7" fill="#12151c"/>
-  <line x1="64" y1="16" x2="64" y2="36" stroke="#f1faee" stroke-width="4"/>
-  <line x1="64" y1="92" x2="64" y2="112" stroke="#f1faee" stroke-width="4"/>
-  <line x1="16" y1="64" x2="36" y2="64" stroke="#f1faee" stroke-width="4"/>
-  <line x1="92" y1="64" x2="112" y2="64" stroke="#f1faee" stroke-width="4"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#141B29"/>
+      <stop offset="70%" stop-color="#0A0E17"/>
+      <stop offset="100%" stop-color="#05070D"/>
+    </radialGradient>
+    <radialGradient id="crimsonGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF3855" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#D91636" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#D91636" stop-opacity="0.0"/>
+    </radialGradient>
+    <radialGradient id="irisGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFF0F2"/>
+      <stop offset="28%" stop-color="#FF2947"/>
+      <stop offset="75%" stop-color="#A30B24"/>
+      <stop offset="100%" stop-color="#3B030C"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Obsidian Rounded Badge -->
+  <rect x="10" y="10" width="236" height="236" rx="48" fill="url(#bgGrad)" stroke="#233247" stroke-width="6"/>
+  <rect x="20" y="20" width="216" height="216" rx="40" fill="none" stroke="#FF2A4A" stroke-opacity="0.32" stroke-width="2"/>
+
+  <!-- Crimson Aura -->
+  <circle cx="128" cy="128" r="88" fill="url(#crimsonGlow)"/>
+
+  <!-- Tactical Crosshair Outer Ring -->
+  <circle cx="128" cy="128" r="82" fill="none" stroke="#2BE4FF" stroke-opacity="0.45" stroke-width="3" stroke-dasharray="22 14"/>
+
+  <!-- Entity Eye Almond Silhouette -->
+  <path d="M 38 128 C 68 74, 188 74, 218 128 C 188 182, 68 182, 38 128 Z" fill="#18050B" stroke="#FF2F4F" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M 52 128 C 78 86, 178 86, 204 128 C 178 170, 78 170, 52 128 Z" fill="#2A0812"/>
+
+  <!-- Glowing Crimson Iris & Slit Pupil -->
+  <circle cx="128" cy="128" r="37" fill="url(#irisGrad)" stroke="#FF6B80" stroke-width="2.5"/>
+  <ellipse cx="128" cy="128" rx="10" ry="26" fill="#080205"/>
+  <circle cx="117" cy="116" r="6" fill="#FFFFFF" fill-opacity="0.88"/>
+  <circle cx="139" cy="138" r="3" fill="#FF99A8" fill-opacity="0.65"/>
+
+  <!-- Razor-Sharp Cyan CS2 Tactical Crosshair Ticks -->
+  <g stroke="#05080F" stroke-width="10" stroke-linecap="round">
+    <line x1="128" y1="26" x2="128" y2="66"/>
+    <line x1="128" y1="190" x2="128" y2="230"/>
+    <line x1="26" y1="128" x2="66" y2="128"/>
+    <line x1="190" y1="128" x2="230" y2="128"/>
+  </g>
+  <g stroke="#32F0FF" stroke-width="5.5" stroke-linecap="round">
+    <line x1="128" y1="26" x2="128" y2="66"/>
+    <line x1="128" y1="190" x2="128" y2="230"/>
+    <line x1="26" y1="128" x2="66" y2="128"/>
+    <line x1="190" y1="128" x2="230" y2="128"/>
+  </g>
+
+  <!-- Corner Tactical Brackets -->
+  <g fill="none" stroke="#FFC43D" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0.85">
+    <path d="M 42 64 L 42 42 L 64 42"/>
+    <path d="M 214 64 L 214 42 L 192 42"/>
+    <path d="M 42 192 L 42 214 L 64 214"/>
+    <path d="M 214 192 L 214 214 L 192 214"/>
+  </g>
 </svg>
