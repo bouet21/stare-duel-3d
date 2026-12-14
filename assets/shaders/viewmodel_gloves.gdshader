@@ -32,14 +32,14 @@ void fragment() {
 	float is_skin = smoothstep(0.05, 0.14, redness) * (1.0 - smoothstep(0.27, 0.31, UV.y));
 
 	if (hide_old_gloves) {
-		// Discard Makarov's original glove polygons so the REAL 3D CS2 Sport Gloves mesh sits cleanly on the wrists!
-		float old_glove = clamp(back_mask + palm_mask + cuff_mask, 0.0, 1.0) * (1.0 - is_skin);
-		if (old_glove > 0.35) {
+		// Discard Makarov's ENTIRE original hand, thumb base & fingertips so ONLY the clean dark forearm sleeve remains behind the real 3D CS2 Sport Gloves!
+		float old_glove = clamp(back_mask + palm_mask + cuff_mask, 0.0, 1.0);
+		if (old_glove > 0.20 || UV.y < 0.54) {
 			discard;
 		}
 		float luma = dot(base.rgb, vec3(0.299, 0.587, 0.114));
 		float grain = clamp(0.68 + (luma - 0.04) * 4.8, 0.52, 1.16);
-		ALBEDO = mix(base.rgb * 1.12, sleeve_tint * grain, (1.0 - is_skin) * 0.45);
+		ALBEDO = mix(base.rgb * 1.12, sleeve_tint * grain, 0.45);
 	} else if (!use_custom_skin) {
 		ALBEDO = base.rgb;
 	} else {
