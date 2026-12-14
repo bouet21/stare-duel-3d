@@ -52,16 +52,30 @@ var _hand_retarget: Array[Dictionary] = []
 var _f_src_bones: PackedInt32Array = PackedInt32Array()
 var _f_dst_bones: PackedInt32Array = PackedInt32Array()
 var _f_dst_parents: PackedInt32Array = PackedInt32Array()
+var _f_is_left: PackedByteArray = PackedByteArray()
 var _f_rot_offs: Array[Basis] = []
 var _t_src_vm: Transform3D = Transform3D.IDENTITY
+var _t_dst_vm: Transform3D = Transform3D.IDENTITY
 var _t_dst_inv: Transform3D = Transform3D.IDENTITY
 var _b_src_to_dst: Basis = Basis.IDENTITY
 var _xforms_cached: bool = false
+var _arm_l_bone: int = -1
+var _arm_r_bone: int = -1
+var _forearm_l_bone: int = -1
+var _forearm_r_bone: int = -1
+var _arm_l_base_pos: Vector3 = Vector3.ZERO
+var _arm_l_base_rot: Quaternion = Quaternion.IDENTITY
+var _arm_r_base_pos: Vector3 = Vector3.ZERO
+var _arm_r_base_rot: Quaternion = Quaternion.IDENTITY
+var _arms_base_cached: bool = false
 
 var _usps_mesh: MeshInstance3D = null
 var _usps_root: Node3D = null
 var _deagle_root: Node3D = null
 var _shotgun_root: Node3D = null
+var _shotgun_pump_node: Node3D = null
+var _shotgun_pump_rest_pos: Vector3 = Vector3.ZERO
+var _shotgun_pump_timer: float = 0.0
 var _knife_root: Node3D = null
 var _knife_blade_pivot: Node3D = null
 var _loaded_knife_skin_id: int = -1
@@ -234,9 +248,11 @@ func _setup_arms_and_usps() -> void:
 	# 5. Force all meshes onto Render Layer 3 (mask 4) & disable physics interpolation (zero jitter!)
 	_configure_viewmodel_meshes(_model_root)
 
-	# 6. Configure Arms_Mak's AnimationPlayer on IDLE render-frame callback
+	# 6. Configure Arms_Mak's AnimationPlayer in MANUAL mode so we advance() it explicitly inside
+	# update_animation() BEFORE _sync_cs_gloves_pose() — guarantees zero 1-frame lag and prevents
+	# AnimationPlayer from overwriting custom Shotgun / Knife sleeve poses after our update!
 	if _anim_player != null:
-		_anim_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+		_anim_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 		for loop_anim in ["Rig|MK_Idle", "Rig|MK_walk"]:
 			if _anim_player.has_animation(loop_anim):
 				_anim_player.get_animation(loop_anim).loop_mode = Animation.LOOP_LINEAR
@@ -340,11 +356,18 @@ func _build_glove_retarget_tables() -> void:
 	_f_src_bones = PackedInt32Array()
 	_f_dst_bones = PackedInt32Array()
 	_f_dst_parents = PackedInt32Array()
+	_f_is_left = PackedByteArray()
 	_f_rot_offs.clear()
 	_xforms_cached = false
+	_arms_base_cached = false
 
 	if _arms_skel == null or _cs_gloves_skel == null:
 		return
+
+	_arm_l_bone = _arms_skel.find_bone("Arm_L")
+	_arm_r_bone = _arms_skel.find_bone("Arm_R")
+	_forearm_l_bone = _arms_skel.find_bone("Forearm_L")
+	_forearm_r_bone = _arms_skel.find_bone("Forearm_R")
 
 	var finger_chains := [
 		["index", 5, 6, 7],
@@ -379,7 +402,9 @@ func _build_glove_retarget_tables() -> void:
 
 		var src_h_rest_b := _arms_skel.get_bone_global_rest(src_hand).basis.orthonormalized()
 		var dst_h_rest_b := _cs_gloves_skel.get_bone_global_rest(dst_hand).basis.orthonormalized()
-		var hand_rot_off := (src_h_rest_b.inverse() * src_hand_anat) * (dst_h_rest_b.inverse() * dst_hand_anat).inverse()
+		var src_bone_to_anat := src_h_rest_b.inverse() * src_hand_anat
+		var dst_bone_to_anat := dst_h_rest_b.inverse() * dst_hand_anat
+		var hand_rot_off := src_bone_to_anat * dst_bone_to_anat.inverse()
 
 		# 2. Forearm & Wrist Twist cuffs: preserve exact native CS2 rest transform relative to hand_<side>
 		# so the sculpted Sport Glove velcro cuff never twists or pinches against the hand!
@@ -394,9 +419,12 @@ func _build_glove_retarget_tables() -> void:
 			tw_from_hand = dst_hand_rest_xf.affine_inverse() * _cs_gloves_skel.get_bone_global_rest(dst_tw)
 
 		_hand_retarget.append({
+			"is_left": is_left,
 			"src_hand": src_hand,
 			"dst_hand": dst_hand,
 			"rot_off": hand_rot_off,
+			"src_anat_to_bone": src_bone_to_anat.inverse(),
+			"dst_anat_to_bone": dst_bone_to_anat.inverse(),
 			"dst_arm": dst_arm,
 			"arm_from_hand": arm_from_hand,
 			"dst_tw": dst_tw,
@@ -453,6 +481,7 @@ func _build_glove_retarget_tables() -> void:
 				_f_src_bones.append(s_idx)
 				_f_dst_bones.append(d_idx)
 				_f_dst_parents.append(_cs_gloves_skel.get_bone_parent(d_idx))
+				_f_is_left.append(1 if is_left else 0)
 				_f_rot_offs.append(f_rot_off)
 
 
@@ -485,27 +514,121 @@ func _get_rel_xform(node: Node3D) -> Transform3D:
 	return xf
 
 
-## Drives the authentic 55-bone CS2 Sport Gloves Skeleton3D directly from Arms_Mak's live pose!
+static func _make_anat_basis_vm(forward_raw: Vector3, dorsal_raw: Vector3) -> Basis:
+	var z := forward_raw.normalized()
+	var y := (dorsal_raw - z * dorsal_raw.dot(z)).normalized()
+	var x := y.cross(z).normalized()
+	return Basis(x, y, z).orthonormalized()
+
+
+func _compute_pump_offset() -> float:
+	if _shotgun_pump_timer <= 0.0:
+		return 0.0
+	var p := 1.0 - (_shotgun_pump_timer / 0.42)
+	if p < 0.16 or p > 0.88:
+		return 0.0
+	var local_t := (p - 0.16) / 0.72
+	return sin(local_t * PI)
+
+
+## Drives the authentic 55-bone CS2 Sport Gloves Skeleton3D directly from Arms_Mak's live pose,
+## with full two-handed Pump Shotgun grip and authentic CS2 M9 Bayonet combat hand stances!
 func _sync_cs_gloves_pose() -> void:
 	if not visible or not _use_cs_gloves or _arms_skel == null or _cs_gloves_skel == null:
 		return
 
 	if not _xforms_cached:
 		_t_src_vm = _get_rel_xform(_arms_skel)
-		var t_dst_vm := _get_rel_xform(_cs_gloves_skel)
-		_t_dst_inv = t_dst_vm.affine_inverse()
-		_b_src_to_dst = (t_dst_vm.basis.orthonormalized().inverse() * _t_src_vm.basis.orthonormalized()).orthonormalized()
+		_t_dst_vm = _get_rel_xform(_cs_gloves_skel)
+		_t_dst_inv = _t_dst_vm.affine_inverse()
+		_b_src_to_dst = (_t_dst_vm.basis.orthonormalized().inverse() * _t_src_vm.basis.orthonormalized()).orthonormalized()
 		_xforms_cached = true
 
-	# 1. Position Left & Right palms/wrists 1:1 with Arms_Mak's animated Hand_L / Hand_R
-	#    and place arm_lower + arm_lower_TWIST1 in their exact native CS2 rest pose relative to hand
+	if not _arms_base_cached:
+		if _arm_l_bone >= 0:
+			_arm_l_base_pos = _arms_skel.get_bone_pose_position(_arm_l_bone)
+			_arm_l_base_rot = _arms_skel.get_bone_pose_rotation(_arm_l_bone)
+		if _arm_r_bone >= 0:
+			_arm_r_base_pos = _arms_skel.get_bone_pose_position(_arm_r_bone)
+			_arm_r_base_rot = _arms_skel.get_bone_pose_rotation(_arm_r_bone)
+		_arms_base_cached = true
+
+	# Always restore Arm_L / Arm_R base pose before applying any custom weapon sleeve alignment
+	if _arm_l_bone >= 0:
+		_arms_skel.set_bone_pose_position(_arm_l_bone, _arm_l_base_pos)
+		_arms_skel.set_bone_pose_rotation(_arm_l_bone, _arm_l_base_rot)
+	if _arm_r_bone >= 0:
+		_arms_skel.set_bone_pose_position(_arm_r_bone, _arm_r_base_pos)
+		_arms_skel.set_bone_pose_rotation(_arm_r_bone, _arm_r_base_rot)
+
+	var is_shotgun_pose: bool = (not _holding_knife) and (_active_weapon_id == GameState.WeaponType.SHOTGUN) and (not _is_reloading)
+	var is_knife_pose: bool = _holding_knife
+	var pump_back: float = _compute_pump_offset() if is_shotgun_pose else 0.0
+	if _shotgun_pump_node != null:
+		_shotgun_pump_node.position = _shotgun_pump_rest_pos + Vector3(-0.30 * pump_back, 0.0, 0.0)
+
+	var t_src_inv := _t_src_vm.affine_inverse()
+	var b_vm_to_dst := _t_dst_vm.basis.orthonormalized().inverse()
+
+	# 1. Position Left & Right palms/wrists (+ align Arms_Mak sleeves cleanly to match custom poses!)
 	for h in _hand_retarget:
+		var is_left: bool = bool(h["is_left"])
 		var src_h: int = h["src_hand"]
 		var dst_h: int = h["dst_hand"]
 		var rot_off: Basis = h["rot_off"]
 		var g_src := _arms_skel.get_bone_global_pose(src_h)
 		var pos_dst := _t_dst_inv * (_t_src_vm * g_src.origin)
 		var basis_dst := (_b_src_to_dst * g_src.basis.orthonormalized() * rot_off).orthonormalized()
+
+		var override_active := false
+		var target_vm_pos := Vector3.ZERO
+		var target_vm_anat := Basis.IDENTITY
+		var target_forearm_dir := Vector3.ZERO
+
+		if is_knife_pose:
+			override_active = true
+			if is_left:
+				# CS2 Knife left guard hand: bottom-left, palm down, relaxed open fingers
+				target_vm_pos = Vector3(-0.185, -0.226, -0.335)
+				target_vm_anat = _make_anat_basis_vm(Vector3(0.42, 0.14, -0.89), Vector3(-0.16, 0.94, 0.28))
+				target_forearm_dir = Vector3(0.14, 0.10, -0.26).normalized()
+			else:
+				# CS2 Knife right fist: bottom-right, knuckles facing up/camera, gripping M9 handle tightly
+				target_vm_pos = Vector3(0.182, -0.214, -0.308)
+				target_vm_anat = _make_anat_basis_vm(Vector3(-0.40, 0.22, -0.89), Vector3(0.16, 0.86, 0.48))
+				target_forearm_dir = Vector3(-0.14, 0.10, -0.24).normalized()
+		elif is_shotgun_pose and is_left:
+			# Two-handed Pump Shotgun left hand: extended FORWARD tightly cradling the wooden pump forend from underneath!
+			override_active = true
+			target_vm_pos = Vector3(0.112, -0.154, -0.535 + pump_back * 0.085)
+			target_vm_anat = _make_anat_basis_vm(Vector3(0.28, 0.22, -0.93), Vector3(-0.28, -0.94, -0.20))
+			target_forearm_dir = Vector3(0.24, 0.14, -0.26).normalized()
+
+		if override_active:
+			var dst_anat_to_bone: Basis = h["dst_anat_to_bone"]
+			pos_dst = _t_dst_inv * target_vm_pos
+			basis_dst = (b_vm_to_dst * target_vm_anat * dst_anat_to_bone).orthonormalized()
+
+			# Align matching Arms_Mak sleeve (Arm_L / Arm_R) using shortest-arc forearm aim (NO upside-down elbow flip!)
+			# so the sleeve cuff stays glued 0.000m onto the CS2 Sport Glove wrist!
+			var arm_bone: int = _arm_l_bone if is_left else _arm_r_bone
+			var forearm_bone: int = _forearm_l_bone if is_left else _forearm_r_bone
+			if arm_bone >= 0 and forearm_bone >= 0:
+				var orig_wrist_vm := _t_src_vm * g_src.origin
+				var orig_elbow_vm := _t_src_vm * _arms_skel.get_bone_global_pose(forearm_bone).origin
+				var orig_dir := (orig_wrist_vm - orig_elbow_vm).normalized()
+				var aim_q := Quaternion(orig_dir, target_forearm_dir)
+				var aim_b := Basis(aim_q)
+				var orig_arm_g := _arms_skel.get_bone_global_pose(arm_bone)
+				var orig_arm_vm_pos := _t_src_vm * orig_arm_g.origin
+				var orig_arm_vm_b := (_t_src_vm.basis.orthonormalized() * orig_arm_g.basis.orthonormalized()).orthonormalized()
+				# Rotate Arm_L around orig_wrist_vm, then translate orig_wrist_vm -> target_vm_pos
+				var new_arm_vm_pos := target_vm_pos + aim_b * (orig_arm_vm_pos - orig_wrist_vm)
+				var new_arm_vm_b := (aim_b * orig_arm_vm_b).orthonormalized()
+				var new_arm_skel_pos := t_src_inv * new_arm_vm_pos
+				var new_arm_skel_b := (_t_src_vm.basis.orthonormalized().inverse() * new_arm_vm_b).orthonormalized()
+				_set_bone_global_transform_keep_scale(_arms_skel, arm_bone, Transform3D(new_arm_skel_b, new_arm_skel_pos))
+
 		var hand_target := Transform3D(basis_dst, pos_dst)
 
 		var dst_arm: int = h["dst_arm"]
@@ -520,14 +643,21 @@ func _sync_cs_gloves_pose() -> void:
 
 		_set_bone_global_transform_keep_scale(_cs_gloves_skel, dst_h, hand_target)
 
-	# 2. Copy exact live rotations for all 30 finger phalanges using flat typed arrays (zero Dictionary overhead!)
+	# 2. Copy exact live rotations for all 30 finger phalanges (relaxed open left hand in Knife, cupped pump grip in Shotgun!)
 	var f_count := _f_src_bones.size()
 	for i in range(f_count):
 		var g_src := _arms_skel.get_bone_global_pose(_f_src_bones[i])
 		var target_b := (_b_src_to_dst * g_src.basis.orthonormalized() * _f_rot_offs[i]).orthonormalized()
 		var parent_b := _cs_gloves_skel.get_bone_global_pose(_f_dst_parents[i]).basis.orthonormalized()
-		var local_b := (parent_b.inverse() * target_b).orthonormalized()
-		_cs_gloves_skel.set_bone_pose_rotation(_f_dst_bones[i], local_b.get_rotation_quaternion())
+		var local_q := (parent_b.inverse() * target_b).orthonormalized().get_rotation_quaternion()
+		if _f_is_left[i] == 1:
+			if is_knife_pose:
+				# Relaxed open CS2 guard hand on the left!
+				local_q = local_q.slerp(Quaternion.IDENTITY, 0.72)
+			elif is_shotgun_pose:
+				# Gently curled around the wooden shotgun pump forend!
+				local_q = local_q.slerp(Quaternion.IDENTITY, 0.38)
+		_cs_gloves_skel.set_bone_pose_rotation(_f_dst_bones[i], local_q)
 
 
 func _set_bone_global_transform_keep_scale(skel: Skeleton3D, bone_idx: int, target_global: Transform3D) -> void:
@@ -586,10 +716,10 @@ const M9_SET_GLB_PATH: String = "res://assets/models/3d_m9_bayonet_knife_set.glb
 func _build_shotgun_and_knife_attachments() -> void:
 	# Mounted in PistolViewmodel 1:1 meter space (aligned right inside the CS2 Sport Gloves!)
 
-	# 1. Real 3D Desert Eagle Sakura (deagle.obj + Sakura texture)
+	# 1. Real 3D Desert Eagle Sakura (deagle.obj + Sakura texture) — extended slightly further forward!
 	_deagle_root = Node3D.new()
 	_deagle_root.name = "RealDeagleSakura"
-	_deagle_root.position = Vector3(0.142, -0.142, -0.46)
+	_deagle_root.position = Vector3(0.142, -0.136, -0.525)
 	_deagle_root.visible = false
 	add_child(_deagle_root)
 	if ResourceLoader.exists(DEAGLE_OBJ_PATH):
@@ -616,11 +746,11 @@ func _build_shotgun_and_knife_attachments() -> void:
 			d_holder.add_child(d_mi)
 			_deagle_root.add_child(d_holder)
 
-	# 2. Real 3D Pump Shotgun (Shotgun.fbx + full 4K PBR textures!)
+	# 2. Real 3D Pump Shotgun (Shotgun.fbx + full 4K PBR textures!) — true two-handed pose with live pump rack!
 	_shotgun_root = Node3D.new()
 	_shotgun_root.name = "RealPumpShotgun"
-	_shotgun_root.position = Vector3(0.150, -0.114, -0.40)
-	_shotgun_root.rotation_degrees = Vector3(2.0, 4.0, 0.0)
+	_shotgun_root.position = Vector3(0.155, -0.114, -0.32)
+	_shotgun_root.rotation_degrees = Vector3(2.0, 7.0, 0.0)
 	_shotgun_root.visible = false
 	add_child(_shotgun_root)
 	if ResourceLoader.exists(SHOTGUN_FBX_PATH):
@@ -630,7 +760,7 @@ func _build_shotgun_and_knife_attachments() -> void:
 			var sg_mat := StandardMaterial3D.new()
 			if ResourceLoader.exists(SHOTGUN_TEX_DIR + "DefaultMaterial_BC.png"):
 				sg_mat.albedo_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_BC.png") as Texture2D
-			sg_mat.albedo_color = Color(1.35, 1.35, 1.35)
+			sg_mat.albedo_color = Color(1.55, 1.55, 1.55)
 			if ResourceLoader.exists(SHOTGUN_TEX_DIR + "DefaultMaterial_M.png"):
 				sg_mat.metallic = 0.35
 				sg_mat.metallic_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_M.png") as Texture2D
@@ -645,19 +775,29 @@ func _build_shotgun_and_knife_attachments() -> void:
 				sg_mat.ao_texture = load(SHOTGUN_TEX_DIR + "DefaultMaterial_AO.png") as Texture2D
 			for m_node in sg_inst.find_children("*", "MeshInstance3D", true, false):
 				(m_node as MeshInstance3D).material_override = sg_mat
+			_shotgun_pump_node = sg_inst.find_child("Grip_Lp", true, false) as Node3D
+			if _shotgun_pump_node != null:
+				_shotgun_pump_rest_pos = _shotgun_pump_node.position
 			# Barrel points along +X at y=1.53 (trigger at x=-0.42) -> shift trigger to origin & rotate +90° Y so barrel points straight along -Z!
 			var sg_holder := Node3D.new()
 			sg_holder.rotation_degrees = Vector3(0.0, 90.0, 0.0)
-			sg_holder.scale = Vector3(0.32, 0.32, 0.32)
+			sg_holder.scale = Vector3(0.30, 0.30, 0.30)
 			sg_inst.position = Vector3(0.42, -1.53, 0.0)
 			sg_holder.add_child(sg_inst)
 			_shotgun_root.add_child(sg_holder)
 
-	# 3. Real 3D M9 Bayonet Knife (6 selectable skins!) angled inward in iconic CS2 combat hold so flat blade & skin art face camera!
+	# 3. Real 3D M9 Bayonet Knife (6 selectable skins!) — iconic CS2 horizontal-diagonal right-fist stance!
+	# Handle tucked inside the right fist, crossguard at the left of right fist, blade sweeping LEFT & UP across lower-center,
+	# sawback teeth & guard ring on the BOTTOM edge, smooth sharp cutting edge on the TOP edge!
 	_knife_root = Node3D.new()
 	_knife_root.name = "RealM9Bayonet"
-	_knife_root.position = Vector3(0.155, -0.132, -0.44)
-	_knife_root.rotation_degrees = Vector3(10.0, 48.0, 14.0)
+	_knife_root.position = Vector3(0.116, -0.172, -0.355)
+	var k_blade_dir := Vector3(-0.88, 0.40, -0.24).normalized()
+	var k_ring_dir := Vector3(-0.34, -0.90, 0.26).normalized()
+	var k_bz := -k_blade_dir # local -Z is blade tip
+	var k_by := (k_ring_dir - k_bz * k_ring_dir.dot(k_bz)).normalized() # local +Y is sawback/ring
+	var k_bx := k_by.cross(k_bz).normalized()
+	_knife_root.basis = Basis(k_bx, k_by, k_bz).orthonormalized()
 	_knife_root.visible = false
 	add_child(_knife_root)
 
@@ -875,6 +1015,7 @@ func reset_weapon_state() -> void:
 	_strafe_tilt = 0.0
 	_inspect_timer = 0.0
 	_knife_slash_timer = 0.0
+	_shotgun_pump_timer = 0.0
 	if _muzzle_flash_group != null:
 		_muzzle_flash_group.visible = false
 	if _muzzle_flash_light != null:
@@ -903,6 +1044,8 @@ func trigger_fire_effect(world_vfx_parent: Node, is_last_round: bool = false) ->
 	_hammer_kick = 1.0
 	_slide_locked_empty = is_last_round
 	_shot_flip_sign = -_shot_flip_sign
+	if _active_weapon_id == GameState.WeaponType.SHOTGUN:
+		_shotgun_pump_timer = 0.42
 
 	# Punchy 2nd-order spring impulse: rearward kickback + upward muzzle flip + crisp wrist roll
 	_recoil_pos.z = minf(_recoil_pos.z + 0.013, 0.044)
@@ -1069,6 +1212,8 @@ func update_animation(
 
 	if _shot_lock_timer > 0.0:
 		_shot_lock_timer = maxf(0.0, _shot_lock_timer - delta)
+	if _shotgun_pump_timer > 0.0:
+		_shotgun_pump_timer = maxf(0.0, _shotgun_pump_timer - delta)
 
 	# Subtle alive figure-8 breathing when holding steady + CS2 [F] Inspect & Knife Slash motion
 	var move_att := clampf(1.0 - hspeed / 7.5, 0.25, 1.0)
@@ -1112,15 +1257,17 @@ func update_animation(
 		-_sway_offset.x * 0.8 + _recoil_rot.z - _strafe_tilt * 0.042
 	) + insp_rot
 
-	if _anim_player != null and not _is_reloading and _shot_lock_timer <= 0.0:
-		if on_floor and hspeed > 0.6 and _anim_player.has_animation("Rig|MK_walk"):
-			if _anim_player.current_animation != "Rig|MK_walk" or not _anim_player.is_playing():
-				_anim_player.play("Rig|MK_walk", 0.14)
-			_anim_player.speed_scale = clampf(hspeed / 5.5, 0.8, 1.65)
-		elif _anim_player.has_animation("Rig|MK_Idle"):
-			if _anim_player.current_animation != "Rig|MK_Idle" or not _anim_player.is_playing():
-				_anim_player.play("Rig|MK_Idle", 0.18)
-			_anim_player.speed_scale = 1.0
+	if _anim_player != null:
+		if not _is_reloading and _shot_lock_timer <= 0.0:
+			if on_floor and hspeed > 0.6 and _anim_player.has_animation("Rig|MK_walk"):
+				if _anim_player.current_animation != "Rig|MK_walk" or not _anim_player.is_playing():
+					_anim_player.play("Rig|MK_walk", 0.14)
+				_anim_player.speed_scale = clampf(hspeed / 5.5, 0.8, 1.65)
+			elif _anim_player.has_animation("Rig|MK_Idle"):
+				if _anim_player.current_animation != "Rig|MK_Idle" or not _anim_player.is_playing():
+					_anim_player.play("Rig|MK_Idle", 0.18)
+				_anim_player.speed_scale = 1.0
+		_anim_player.advance(delta)
 
-	# Sync authentic 3D CS2 Sport Gloves skeleton to Arms_Mak's live animated frame!
+	# Sync authentic 3D CS2 Sport Gloves skeleton (and custom Shotgun/Knife sleeve poses) to the freshly advanced frame!
 	_sync_cs_gloves_pose()
