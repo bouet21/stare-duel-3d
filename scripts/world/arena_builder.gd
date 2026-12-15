@@ -21,26 +21,29 @@ const MAPS: Array[Dictionary] = [
 	{"id": 10, "name": "Castillo Nocturno"},
 ]
 
-var _mat_floor: StandardMaterial3D
-var _mat_floor_accent: StandardMaterial3D
-var _mat_wall: StandardMaterial3D
-var _mat_wall_trim: StandardMaterial3D
-var _mat_concrete: StandardMaterial3D
-var _mat_crate: StandardMaterial3D
-var _mat_container_blue: StandardMaterial3D
-var _mat_container_red: StandardMaterial3D
-var _mat_ramp: StandardMaterial3D
-var _mat_dev_grey: StandardMaterial3D
-var _mat_dev_orange: StandardMaterial3D
-var _mat_dev_teal: StandardMaterial3D
-var _mat_steel_dark: StandardMaterial3D
-var _mat_brick: StandardMaterial3D
-var _mat_wood_planks: StandardMaterial3D
-var _mat_stone_block: StandardMaterial3D
-var _mat_tile_floor: StandardMaterial3D
-var _mat_metal_plate: StandardMaterial3D
+static var _mat_floor: StandardMaterial3D
+static var _mat_floor_accent: StandardMaterial3D
+static var _mat_wall: StandardMaterial3D
+static var _mat_wall_trim: StandardMaterial3D
+static var _mat_concrete: StandardMaterial3D
+static var _mat_crate: StandardMaterial3D
+static var _mat_container_blue: StandardMaterial3D
+static var _mat_container_red: StandardMaterial3D
+static var _mat_ramp: StandardMaterial3D
+static var _mat_dev_grey: StandardMaterial3D
+static var _mat_dev_orange: StandardMaterial3D
+static var _mat_dev_teal: StandardMaterial3D
+static var _mat_steel_dark: StandardMaterial3D
+static var _mat_brick: StandardMaterial3D
+static var _mat_wood_planks: StandardMaterial3D
+static var _mat_stone_block: StandardMaterial3D
+static var _mat_tile_floor: StandardMaterial3D
+static var _mat_metal_plate: StandardMaterial3D
+static var _shared_lamp_bulb: BoxMesh = null
+static var _shared_lamp_mats: Dictionary = {}
+static var _shared_spring_mats: Dictionary = {}
 
-var _materials_ready: bool = false
+static var _materials_ready: bool = false
 var _climb_links: Array[Dictionary] = []
 
 
@@ -1357,8 +1360,11 @@ func _add_ramp(pos: Vector3, size: Vector3, rot: Vector3, mat: Material) -> void
 
 	add_child(body)
 	# Register ramp bottom -> top navigation link for smart AI pathing!
+	# Pick whichever rotated horizontal axis carries the actual slope rise (fixes wide Z-sloped ramps on Map 9!)
 	var b := Basis.from_euler(rot)
-	var axis := b.z * (size.z * 0.5) if size.z >= size.x else b.x * (size.x * 0.5)
+	var ax_x := b.x * (size.x * 0.5)
+	var ax_z := b.z * (size.z * 0.5)
+	var axis := ax_z if absf(ax_z.y) >= absf(ax_x.y) else ax_x
 	var p_a := pos - axis
 	var p_b := pos + axis
 	if p_a.y > p_b.y:
@@ -1441,13 +1447,17 @@ func _add_spring_pad(pos: Vector3, size: Vector3, launch_vel: Vector3, glow_colo
 	var pm := BoxMesh.new()
 	pm.size = size
 	plate.mesh = pm
-	var pmat := StandardMaterial3D.new()
-	pmat.albedo_color = glow_color * 0.65
-	pmat.emission_enabled = true
-	pmat.emission = glow_color
-	pmat.emission_energy_multiplier = 2.6
-	pmat.roughness = 0.25
-	pmat.metallic = 0.55
+	var sp_key := glow_color.to_html(false)
+	var pmat: StandardMaterial3D = _shared_spring_mats.get(sp_key, null) as StandardMaterial3D
+	if pmat == null:
+		pmat = StandardMaterial3D.new()
+		pmat.albedo_color = glow_color * 0.65
+		pmat.emission_enabled = true
+		pmat.emission = glow_color
+		pmat.emission_energy_multiplier = 2.6
+		pmat.roughness = 0.25
+		pmat.metallic = 0.55
+		_shared_spring_mats[sp_key] = pmat
 	plate.material_override = pmat
 	plate.layers = 1
 	plate.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
@@ -1501,22 +1511,27 @@ func _add_accent_light(pos: Vector3, color: Color, energy: float, light_range: f
 	l.light_cull_mask = 1
 	add_child(l)
 
-	# Subtle glowing industrial lamp bulb at the light source (pops cleanly with ACES bloom!)
+	# Subtle glowing industrial lamp bulb parented to the OmniLight3D so Deep Blackout hides bulbs too!
+	if _shared_lamp_bulb == null:
+		_shared_lamp_bulb = BoxMesh.new()
+		_shared_lamp_bulb.size = Vector3(0.75, 0.14, 0.24)
+	var f_key := color.to_html(false)
+	var fmat: StandardMaterial3D = _shared_lamp_mats.get(f_key, null) as StandardMaterial3D
+	if fmat == null:
+		fmat = StandardMaterial3D.new()
+		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fmat.albedo_color = color
+		fmat.emission_enabled = true
+		fmat.emission = color
+		fmat.emission_energy_multiplier = 2.6
+		_shared_lamp_mats[f_key] = fmat
 	var fixture := MeshInstance3D.new()
-	var bulb := BoxMesh.new()
-	bulb.size = Vector3(0.75, 0.14, 0.24)
-	fixture.mesh = bulb
-	fixture.position = pos + Vector3(0.0, 0.22, 0.0)
+	fixture.mesh = _shared_lamp_bulb
+	fixture.position = Vector3(0.0, 0.22, 0.0)
 	fixture.layers = 1
 	fixture.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var fmat := StandardMaterial3D.new()
-	fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	fmat.albedo_color = color
-	fmat.emission_enabled = true
-	fmat.emission = color
-	fmat.emission_energy_multiplier = 2.6
 	fixture.material_override = fmat
-	add_child(fixture)
+	l.add_child(fixture)
 
 
 func _add_sign(pos: Vector3, text: String, color: Color, yaw: float) -> void:

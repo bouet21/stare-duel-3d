@@ -8,6 +8,7 @@ const SPEED: float = 250.0
 const STREAK_LENGTH: float = 3.4
 
 static var _shared_cyl: CylinderMesh = null
+static var _shared_mats: Dictionary = {}
 
 var _start_pos: Vector3
 var _end_pos: Vector3
@@ -18,7 +19,6 @@ var _fade_timer: float = 0.05
 var _arrived: bool = false
 
 var _beam: MeshInstance3D
-var _mat: StandardMaterial3D
 
 
 static func _get_shared_cyl() -> CylinderMesh:
@@ -29,6 +29,21 @@ static func _get_shared_cyl() -> CylinderMesh:
 		_shared_cyl.height = 1.0
 		_shared_cyl.radial_segments = 6
 	return _shared_cyl
+
+
+static func _get_shared_mat(color: Color) -> StandardMaterial3D:
+	var key := color.to_html(false)
+	if _shared_mats.has(key):
+		return _shared_mats[key] as StandardMaterial3D
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = color
+	mat.emission_enabled = true
+	mat.emission = color
+	mat.emission_energy_multiplier = 2.8
+	_shared_mats[key] = mat
+	return mat
 
 
 static func spawn(
@@ -50,19 +65,10 @@ static func spawn(
 	var beam := MeshInstance3D.new()
 	beam.mesh = _get_shared_cyl()
 	beam.rotation.x = PI * 0.5
-
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = color
-	mat.emission_enabled = true
-	mat.emission = color
-	mat.emission_energy_multiplier = 2.8
-	beam.material_override = mat
+	beam.material_override = _get_shared_mat(color)
 	beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	tracer._beam = beam
-	tracer._mat = mat
 	tracer.add_child(beam)
 	parent.add_child(tracer)
 	tracer._update_transform(0.0)
@@ -95,4 +101,6 @@ func _process(delta: float) -> void:
 		if _fade_timer <= 0.0:
 			queue_free()
 			return
-		_mat.albedo_color.a = clampf(_fade_timer / 0.05, 0.0, 1.0)
+		var w := clampf(_fade_timer / 0.05, 0.05, 1.0)
+		_beam.scale.x = w
+		_beam.scale.z = w

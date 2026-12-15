@@ -5,6 +5,7 @@ signal hud_message(title: String, subtitle: String, color: Color)
 signal killfeed_event(text: String, color: Color)
 signal structured_killfeed_event(killer_name: String, killer_role: int, victim_name: String, victim_role: int, weapon_label: String, is_headshot: bool, is_melee: bool, local_involvement: int)
 signal hit_feedback(hit_type: String, damage: int, hit_world_pos: Vector3)
+signal local_player_damaged(damage: int, new_hp: int, is_headshot: bool, attacker_pos: Vector3)
 signal local_player_killed(killer_name: String, killer_role: int, weapon_label: String, is_headshot: bool, is_melee: bool)
 signal match_state_changed
 signal match_ended_stats(winner_peer_id: int, winner_name: String, scores_dict: Dictionary, stats_dict: Dictionary, target_goal: int)
@@ -37,6 +38,8 @@ var _tag_freeze_cd: float = 0.0
 var _survive_stat_accum: float = 0.0
 var _ping_cooldowns: Dictionary = {}       # peer_id -> float msec
 var _last_world_shot_ms: Dictionary = {}   # shooter_id -> int msec (debounces multi-pellet shotgun SFX)
+var _starting_next_round: bool = false
+var _los_ray_query: PhysicsRayQueryParameters3D = null
 var _last_shooter_killed_by_shooter: bool = false
 var _last_killer_peer_id: int = 0
 var _phase_timer_sync_accum: float = 0.0
@@ -122,6 +125,7 @@ func _apply_arena_map_lights(is_blackout: bool, is_deep: bool) -> void:
 
 
 func _exit_tree() -> void:
+	_starting_next_round = false
 	if NetworkManager.players_updated.is_connected(_on_players_updated):
 		NetworkManager.players_updated.disconnect(_on_players_updated)
 	if GameState.video_settings_changed.is_connected(_apply_arena_graphics):
@@ -218,6 +222,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func start_match() -> void:
+	_starting_next_round = false
 	_clear_players()
 	_ensure_map_loaded(GameState.selected_map_id)
 	if NetworkManager.is_host():
@@ -230,7 +235,7 @@ func start_match() -> void:
 			NetworkManager.players[pid]["score"] = 0
 		# Short delay ensures clients have finished instancing ArenaMap before Round 1 RPC
 		await get_tree().create_timer(0.15).timeout
-		if is_instance_valid(self) and NetworkManager.is_host():
+		if is_instance_valid(self) and is_inside_tree() and NetworkManager.is_host():
 			_host_start_next_round()
 
 
@@ -304,8 +309,11 @@ func _on_players_updated() -> void:
 				_entity_peer_id = _entity_peer_ids[0] if not _entity_peer_ids.is_empty() else 0
 				if _entity_peer_ids.is_empty():
 					entity_left = true
-	if removed_any and NetworkManager.is_host() and GameState.current_phase == GameState.MatchPhase.LIVE:
-		if entity_left:
+	if removed_any and NetworkManager.is_host() and (GameState.current_phase == GameState.MatchPhase.LIVE or GameState.current_phase == GameState.MatchPhase.FREEZE_TIME):
+		if not _is_free_practice() and NetworkManager.players.size() < 2:
+			hud_message.emit("PARTIDA FINALIZADA", "Quedan menos de 2 jugadores · Volviendo al lobby...", Color(1.0, 0.72, 0.25))
+			NetworkManager.host_return_to_lobby()
+		elif entity_left:
 			_host_end_round_draw("EL ENTE SE DESCONECTÓ")
 		else:
 			_host_evaluate_round_outcome()
@@ -541,6 +549,12 @@ func _compute_separated_spawns(peer_ids: Array, entity_ids: Array[int]) -> Dicti
 
 
 func _host_start_next_round() -> void:
+	if _starting_next_round:
+		return
+	if not _is_free_practice() and NetworkManager.players.size() < 2:
+		NetworkManager.host_return_to_lobby()
+		return
+	_starting_next_round = true
 	# In Pilla-Pilla & Patata Caliente multiplayer, pick a fresh random parkour map every round!
 	if GameState.is_chase_speed_mode() and not _is_free_practice():
 		var candidates: Array[int] = []
@@ -558,7 +572,8 @@ func _host_start_next_round() -> void:
 	if map_changed:
 		# Wait 1 physics frame so freshly built floor & wall StaticBody3D colliders are active for spawn probing!
 		await get_tree().physics_frame
-		if not is_instance_valid(self) or not NetworkManager.is_host():
+		if not is_instance_valid(self) or not is_inside_tree() or not NetworkManager.is_host():
+			_starting_next_round = false
 			return
 
 	GameState.current_round += 1
@@ -582,6 +597,7 @@ func _host_start_next_round() -> void:
 	var peer_ids: Array = NetworkManager.players.keys()
 	peer_ids.sort()
 	if peer_ids.is_empty():
+		_starting_next_round = false
 		return
 
 	# Choose 1 or 2 Entities for this round (Hot Potato always uses 1 Entity!)
@@ -617,6 +633,7 @@ func _host_start_next_round() -> void:
 	var scores_dict: Dictionary = _collect_scores_dict()
 	var bot_roster: Dictionary = _collect_bot_roster()
 	var freeze_dur := 0.0 if _is_free_practice() else GameState.FREEZE_TIME_SECONDS
+	_starting_next_round = false
 	_rpc_begin_round.rpc(GameState.current_round, roles_dict, spawns_dict, scores_dict, freeze_dur, GameState.selected_map_id, GameState.game_mode, bot_roster)
 
 
@@ -660,6 +677,12 @@ func _rpc_begin_round(
 	_blackout_pulse_accum = 0.0
 	_hazard_zones.clear()
 	_last_world_shot_ms.clear()
+	if round_num == 1 and not NetworkManager.is_host():
+		NetworkManager.reset_match_stats()
+	if vfx_container != null:
+		for vch in vfx_container.get_children():
+			vfx_container.remove_child(vch)
+			vch.queue_free()
 	_build_mode_props_for_round()
 	if NetworkManager.is_host() and (GameState.game_mode == GameState.GameMode.COOP_BEACONS or GameState.game_mode == GameState.GameMode.CURSED_HILL):
 		_host_sync_mode_props_after_physics()
@@ -743,6 +766,13 @@ func _rpc_begin_round(
 
 
 func _host_enter_live_phase() -> void:
+	if not _is_free_practice():
+		if NetworkManager.players.size() < 2:
+			NetworkManager.host_return_to_lobby()
+			return
+		if _entity_peer_ids.is_empty():
+			_host_end_round_draw("EL ENTE SE DESCONECTÓ")
+			return
 	var dur := GameState.get_effective_round_duration()
 	_rpc_enter_live_phase.rpc(dur)
 
@@ -775,7 +805,33 @@ func _host_check_entity_observation(delta: float) -> void:
 	if _entity_peer_ids.is_empty():
 		return
 	var space_state := get_world_3d().direct_space_state
+	if space_state == null:
+		return
+	if _los_ray_query == null:
+		_los_ray_query = PhysicsRayQueryParameters3D.new()
+		_los_ray_query.collision_mask = 1
 	var gaze_mode := GameState.entity_gaze_mode
+	# New "Sin efecto (Imparable)" gaze mode: looking at the Entity never freezes or slows it!
+	if gaze_mode == GameState.EntityGazeMode.NONE_UNSTOPPABLE:
+		for eid in _entity_peer_ids:
+			if bool(_entity_frozen_map.get(eid, false)):
+				_entity_frozen_map[eid] = false
+				_rpc_set_entity_frozen.rpc(eid, false, 0)
+			if bool(_entity_gaze_slow_map.get(eid, false)):
+				_entity_gaze_slow_map[eid] = false
+				_rpc_set_entity_gaze_slowed.rpc(eid, false, 0)
+			_entity_tag_frz_map[eid] = 0.0
+			_entity_tag_cd_map[eid] = 0.0
+		_tag_freeze_timer = 0.0
+		_tag_freeze_cd = 0.0
+		GameState.tag_freeze_remaining = 0.0
+		GameState.tag_freeze_cooldown = 0.0
+		_entity_currently_frozen = false
+		_entity_currently_gaze_slowed = false
+		return
+	var is_blackout := GameState.is_blackout_mode()
+	var max_los_dist := 34.0 if is_blackout else LOS_MAX_DISTANCE
+	var max_los_dist_sq := (max_los_dist + 2.0) * (max_los_dist + 2.0)
 
 	var best_hud_frz := 0.0
 	var best_hud_cd := 0.0
@@ -787,59 +843,70 @@ func _host_check_entity_observation(delta: float) -> void:
 		if entity == null or not entity.is_alive:
 			continue
 
-		var entity_points := entity.get_los_sample_points()
-		var observed := false
-		var observer_pid := 0
-
-		for pid_var in spawned_players.keys():
-			var pid: int = int(pid_var)
-			if _entity_peer_ids.has(pid):
-				continue
-			var shooter := spawned_players[pid] as PlayerController
-			if shooter == null or not shooter.is_alive or shooter.is_downed or shooter.role != GameState.Role.SHOOTER:
-				continue
-			# In Apagón / Apagón Pilla-Pilla, you ONLY affect the Entity if your tactical flashlight is ON!
-			if GameState.is_blackout_mode() and not shooter.flashlight_on:
-				continue
-
-			var eye_pos := shooter.get_eye_position()
-			var cam_basis := shooter.get_look_basis()
-			var forward := -cam_basis.z
-			var right := cam_basis.x
-			var up := cam_basis.y
-
-			for target_pt in entity_points:
-				var to_target := target_pt - eye_pos
-				var dist := to_target.length()
-				if dist < 0.1 or dist > LOS_MAX_DISTANCE:
-					continue
-				var dir := to_target / dist
-				var fwd_dot := dir.dot(forward)
-				if fwd_dot <= 0.0:
-					continue
-
-				# Focused elliptical central vision cone (keeps peripheral edges fair for Entity flanks)
-				var nx := absf(atan2(dir.dot(right), fwd_dot)) / LOS_HALF_HFOV_RAD
-				var ny := absf(atan2(dir.dot(up), fwd_dot)) / LOS_HALF_VFOV_RAD
-				if (nx * nx + ny * ny) > 1.0:
-					continue
-
-				# Raycast against World walls (Layer 1) only
-				var query := PhysicsRayQueryParameters3D.create(eye_pos, target_pt, 1)
-				var wall_hit := space_state.intersect_ray(query)
-				if wall_hit.is_empty():
-					observed = true
-					observer_pid = pid
-					break
-
-			if observed:
-				break
-
-		var ability_immune := (entity._freeze_immune_timer > 0.0) or (entity._cloak_timer > 0.0)
+		var ability_immune := (entity._freeze_immune_timer > 0.0) or (entity._cloak_timer > 0.0) or (entity._swap_lock_timer > 0.0)
 		var cur_frozen: bool = bool(_entity_frozen_map.get(eid, false))
 		var cur_slowed: bool = bool(_entity_gaze_slow_map.get(eid, false))
 		var t_frz: float = float(_entity_tag_frz_map.get(eid, 0.0))
 		var t_cd: float = float(_entity_tag_cd_map.get(eid, 0.0))
+
+		# Skip expensive raycasts when gaze observation cannot change state (immune, or in HARD_FREEZE_2S freeze/cooldown)!
+		var need_los_check := not ability_immune
+		if need_los_check and gaze_mode == GameState.EntityGazeMode.HARD_FREEZE_2S and (t_frz > 0.0 or t_cd > 0.0):
+			need_los_check = false
+
+		var observed := false
+		var observer_pid := 0
+
+		if need_los_check:
+			var entity_pos := entity.global_position
+			var entity_points := entity.get_los_sample_points()
+			for pid_var in spawned_players.keys():
+				var pid: int = int(pid_var)
+				if _entity_peer_ids.has(pid):
+					continue
+				var shooter := spawned_players[pid] as PlayerController
+				if shooter == null or not shooter.is_alive or shooter.is_downed or shooter.role != GameState.Role.SHOOTER:
+					continue
+				# In Apagón / Apagón Pilla-Pilla, you ONLY affect the Entity if your tactical flashlight is ON!
+				if is_blackout and not shooter.flashlight_on:
+					continue
+
+				var eye_pos := shooter.get_eye_position()
+				if eye_pos.distance_squared_to(entity_pos) > max_los_dist_sq:
+					continue
+
+				var cam_basis := shooter.get_look_basis()
+				var forward := -cam_basis.z
+				var right := cam_basis.x
+				var up := cam_basis.y
+
+				for target_pt in entity_points:
+					var to_target := target_pt - eye_pos
+					var dist := to_target.length()
+					if dist < 0.1 or dist > max_los_dist:
+						continue
+					var dir := to_target / dist
+					var fwd_dot := dir.dot(forward)
+					if fwd_dot <= 0.0:
+						continue
+
+					# Focused elliptical central vision cone (keeps peripheral edges fair for Entity flanks)
+					var nx := absf(atan2(dir.dot(right), fwd_dot)) / LOS_HALF_HFOV_RAD
+					var ny := absf(atan2(dir.dot(up), fwd_dot)) / LOS_HALF_VFOV_RAD
+					if (nx * nx + ny * ny) > 1.0:
+						continue
+
+					# Raycast against World walls (Layer 1) only (reusing single cached query object!)
+					_los_ray_query.from = eye_pos
+					_los_ray_query.to = target_pt
+					var wall_hit := space_state.intersect_ray(_los_ray_query)
+					if wall_hit.is_empty():
+						observed = true
+						observer_pid = pid
+						break
+
+				if observed:
+					break
 
 		if gaze_mode == GameState.EntityGazeMode.EASY_SLOW_100:
 			if cur_frozen:
@@ -977,13 +1044,13 @@ func _spawn_solo_practice_dummies() -> void:
 
 
 @rpc("any_peer", "call_local", "reliable")
-func request_shooter_fire(origin: Vector3, shot_dir: Vector3, muzzle_pos: Vector3) -> void:
+func request_shooter_fire(origin: Vector3, shot_dirs: PackedVector3Array, muzzle_pos: Vector3) -> void:
 	if not NetworkManager.is_host():
 		return
 	var shooter_id := multiplayer.get_remote_sender_id()
 	if shooter_id == 0:
 		shooter_id = 1
-	_host_resolve_shot(shooter_id, origin, shot_dir, muzzle_pos)
+	_host_resolve_shot_batch(shooter_id, origin, shot_dirs, muzzle_pos)
 
 
 func host_execute_bot_fire(bot_id: int, origin: Vector3, shot_dir: Vector3) -> void:
@@ -992,17 +1059,20 @@ func host_execute_bot_fire(bot_id: int, origin: Vector3, shot_dir: Vector3) -> v
 	var muzzle := origin + shot_dir.normalized() * 0.55
 	var wdef := GameState.get_weapon_def()
 	var pellets: int = int(wdef.get("pellets", 1))
-	for _i in range(pellets):
+	var dirs := PackedVector3Array()
+	dirs.resize(pellets)
+	for i in range(pellets):
 		var sdir := shot_dir
 		if pellets > 1:
 			sdir = (shot_dir + Vector3(randf_range(-0.07, 0.07), randf_range(-0.05, 0.05), randf_range(-0.07, 0.07))).normalized()
-		_host_resolve_shot(bot_id, origin, sdir, muzzle)
+		dirs[i] = sdir
+	_host_resolve_shot_batch(bot_id, origin, dirs, muzzle)
 
 
-func _host_resolve_shot(shooter_id: int, origin: Vector3, shot_dir: Vector3, muzzle_pos: Vector3) -> void:
+func _host_resolve_shot_batch(shooter_id: int, origin: Vector3, shot_dirs: PackedVector3Array, muzzle_pos: Vector3) -> void:
 	if GameState.current_phase != GameState.MatchPhase.LIVE:
 		return
-	if GameState.is_no_shoot_mode():
+	if GameState.is_no_shoot_mode() or shot_dirs.is_empty():
 		return
 	if not spawned_players.has(shooter_id):
 		return
@@ -1010,100 +1080,157 @@ func _host_resolve_shot(shooter_id: int, origin: Vector3, shot_dir: Vector3, muz
 	if not shooter.is_alive or shooter.is_downed or shooter.role != GameState.Role.SHOOTER:
 		return
 
-	var dir := shot_dir.normalized()
 	var space_state := get_world_3d().direct_space_state
-	var max_end := origin + dir * SHOOT_MAX_RANGE
-
-	# Step 1: World raycast (Layer 1) to find nearest wall impact + surface normal
-	var world_query := PhysicsRayQueryParameters3D.create(origin, max_end, 1)
-	var world_hit := space_state.intersect_ray(world_query)
-	var stop_pos: Vector3 = world_hit["position"] if not world_hit.is_empty() else max_end
-	var world_normal: Vector3 = world_hit["normal"] if not world_hit.is_empty() else Vector3.ZERO
-	var hit_col: Node = (world_hit["collider"] as Node) if not world_hit.is_empty() else null
-	var hit_world: bool = (not world_hit.is_empty()) and (hit_col == null or not hit_col.is_in_group(&"invisible_barrier"))
-
-	# Step 2: Headshot raycast (Layer 3 - HeadHitbox Area3D)
-	var head_query := PhysicsRayQueryParameters3D.create(origin, stop_pos, 4, [shooter.head_hitbox.get_rid()])
-	head_query.collide_with_areas = true
-	head_query.collide_with_bodies = false
-	var head_hit := space_state.intersect_ray(head_query)
-
-	if not head_hit.is_empty():
-		var hit_area := head_hit["collider"] as Area3D
-		if hit_area != null and hit_area.get_parent() is PlayerController:
-			var victim := hit_area.get_parent() as PlayerController
-			_host_apply_bullet_hit(shooter, victim, muzzle_pos, head_hit["position"], head_hit["normal"], true)
-			return
-
-	# Step 3: Player body raycast (Layer 2 - CharacterBody3D)
-	var body_query := PhysicsRayQueryParameters3D.create(origin, stop_pos, 2, [shooter.get_rid()])
-	body_query.collide_with_areas = false
-	body_query.collide_with_bodies = true
-	var body_hit := space_state.intersect_ray(body_query)
-
-	if not body_hit.is_empty() and body_hit["collider"] is PlayerController:
-		var victim := body_hit["collider"] as PlayerController
-		_host_apply_bullet_hit(shooter, victim, muzzle_pos, body_hit["position"], body_hit["normal"], false)
-		return
-
-	# Wall/Crate/Floor impact -> spawns bullet hole + concrete sparks!
-	_rpc_shot_vfx.rpc(shooter_id, muzzle_pos, stop_pos, world_normal, "wall" if hit_world else "sky", 0)
-
-
-func _host_apply_bullet_hit(
-	shooter: PlayerController,
-	victim: PlayerController,
-	muzzle_pos: Vector3,
-	hit_pos: Vector3,
-	hit_normal: Vector3,
-	is_headshot: bool
-) -> void:
-	if not victim.is_alive:
-		_rpc_shot_vfx.rpc(shooter.peer_id, muzzle_pos, hit_pos, hit_normal, "sky", 0)
-		return
-
-	# THE ENTITY IS IMMORTAL! Zero damage + metallic ricochet sparks
-	if victim.role == GameState.Role.ENTITY:
-		_rpc_shot_vfx.rpc(shooter.peer_id, muzzle_pos, hit_pos, hit_normal, "immortal", 0)
-		return
-
-	# Coop Beacons: friendly fire OFF between teammates!
-	if GameState.game_mode == GameState.GameMode.COOP_BEACONS and victim.role == GameState.Role.SHOOTER and not (_is_free_practice() and victim.peer_id >= 9000):
-		_rpc_shot_vfx.rpc(shooter.peer_id, muzzle_pos, hit_pos, hit_normal, "sky", 0)
-		return
-
 	var wdef := GameState.get_weapon_def()
-	var dmg := 100 if GameState.game_mode == GameState.GameMode.ONE_BULLET else (int(wdef.get("head_dmg", HEADSHOT_DAMAGE)) if is_headshot else int(wdef.get("body_dmg", BODY_SHOT_DAMAGE)))
-	victim.health = maxi(0, victim.health - dmg)
-	var hit_kind := "headshot" if is_headshot else "body"
-	_rpc_shot_vfx.rpc(shooter.peer_id, muzzle_pos, hit_pos, hit_normal, hit_kind, dmg)
-	_rpc_update_health.rpc(victim.peer_id, victim.health)
+	var max_pellets := clampi(shot_dirs.size(), 1, 10)
+	var end_positions := PackedVector3Array()
+	var hit_normals := PackedVector3Array()
+	var hit_kinds := PackedStringArray()
+	# Aggregate damage per victim across all pellets (prevents 7x health RPC & 7x hit popup spam!)
+	var victim_dmg: Dictionary = {}      # victim_pid -> int
+	var victim_hs: Dictionary = {}       # victim_pid -> bool
+	var victim_pos: Dictionary = {}      # victim_pid -> Vector3
+	var hit_immortal := false
+	var immortal_pos := Vector3.ZERO
 
-	if victim.health <= 0:
-		if _is_free_practice() and victim.peer_id >= 9000:
-			victim.set_dead_state()
-			var lp := get_local_player()
-			if lp != null:
-				lp.play_kill_sfx()
-			var shooter_name := shooter.display_name
-			structured_killfeed_event.emit(
-				shooter_name,
-				GameState.Role.SHOOTER,
-				victim.display_name,
-				GameState.Role.SHOOTER,
-				_get_short_weapon_badge(false),
-				is_headshot,
-				false,
-				1
-			)
-			_respawn_practice_dummy_later(victim.peer_id)
+	for pi in range(max_pellets):
+		var dir := shot_dirs[pi].normalized()
+		var max_end := origin + dir * SHOOT_MAX_RANGE
+
+		# Step 1: World raycast (Layer 1) to find nearest wall impact + surface normal
+		var world_query := PhysicsRayQueryParameters3D.create(origin, max_end, 1)
+		var world_hit := space_state.intersect_ray(world_query)
+		var stop_pos: Vector3 = world_hit["position"] if not world_hit.is_empty() else max_end
+		var world_normal: Vector3 = world_hit["normal"] if not world_hit.is_empty() else Vector3.ZERO
+		var hit_col: Node = (world_hit["collider"] as Node) if not world_hit.is_empty() else null
+		var hit_world: bool = (not world_hit.is_empty()) and (hit_col == null or not hit_col.is_in_group(&"invisible_barrier"))
+
+		# Step 2: Test BOTH HeadHitbox (Layer 3) AND Body (Layer 2) so headshots never shoot THROUGH a closer player or Immortal Entity!
+		var head_query := PhysicsRayQueryParameters3D.create(origin, stop_pos, 4, [shooter.head_hitbox.get_rid()])
+		head_query.collide_with_areas = true
+		head_query.collide_with_bodies = false
+		var head_hit := space_state.intersect_ray(head_query)
+
+		var body_query := PhysicsRayQueryParameters3D.create(origin, stop_pos, 2, [shooter.get_rid()])
+		body_query.collide_with_areas = false
+		body_query.collide_with_bodies = true
+		var body_hit := space_state.intersect_ray(body_query)
+
+		var head_victim: PlayerController = null
+		var head_dsq := INF
+		if not head_hit.is_empty():
+			var hit_area := head_hit["collider"] as Area3D
+			if hit_area != null and hit_area.get_parent() is PlayerController:
+				head_victim = hit_area.get_parent() as PlayerController
+				head_dsq = origin.distance_squared_to(head_hit["position"] as Vector3)
+
+		var body_victim: PlayerController = null
+		var body_dsq := INF
+		if not body_hit.is_empty() and body_hit["collider"] is PlayerController:
+			body_victim = body_hit["collider"] as PlayerController
+			body_dsq = origin.distance_squared_to(body_hit["position"] as Vector3)
+
+		var chosen_victim: PlayerController = null
+		var chosen_hs := false
+		var chosen_pos := stop_pos
+		var chosen_norm := world_normal
+
+		if head_victim != null and (body_victim == null or head_victim == body_victim or head_dsq <= body_dsq):
+			chosen_victim = head_victim
+			chosen_hs = true
+			chosen_pos = head_hit["position"]
+			chosen_norm = head_hit["normal"]
+		elif body_victim != null:
+			chosen_victim = body_victim
+			chosen_hs = false
+			chosen_pos = body_hit["position"]
+			chosen_norm = body_hit["normal"]
+
+		if chosen_victim != null:
+			if not chosen_victim.is_alive:
+				end_positions.append(chosen_pos)
+				hit_normals.append(chosen_norm)
+				hit_kinds.append("sky")
+			elif chosen_victim.role == GameState.Role.ENTITY:
+				end_positions.append(chosen_pos)
+				hit_normals.append(chosen_norm)
+				hit_kinds.append("immortal")
+				hit_immortal = true
+				immortal_pos = chosen_pos
+			elif GameState.game_mode == GameState.GameMode.COOP_BEACONS and chosen_victim.role == GameState.Role.SHOOTER and not (_is_free_practice() and chosen_victim.peer_id >= 9000):
+				end_positions.append(chosen_pos)
+				hit_normals.append(chosen_norm)
+				hit_kinds.append("sky")
+			else:
+				var dmg := 100 if GameState.game_mode == GameState.GameMode.ONE_BULLET else (int(wdef.get("head_dmg", HEADSHOT_DAMAGE)) if chosen_hs else int(wdef.get("body_dmg", BODY_SHOT_DAMAGE)))
+				var vpid := chosen_victim.peer_id
+				victim_dmg[vpid] = int(victim_dmg.get(vpid, 0)) + dmg
+				if chosen_hs:
+					victim_hs[vpid] = true
+				victim_pos[vpid] = chosen_pos
+				end_positions.append(chosen_pos)
+				hit_normals.append(chosen_norm)
+				hit_kinds.append("headshot" if chosen_hs else "body")
 		else:
-			_host_handle_player_death(victim.peer_id, shooter.peer_id, is_headshot, false)
+			end_positions.append(stop_pos)
+			hit_normals.append(world_normal)
+			hit_kinds.append("wall" if hit_world else "sky")
+
+	# Determine aggregated hit feedback for the shooter (1 crisp SFX + 1 summed damage popup!)
+	var fb_kind := ""
+	var fb_dmg := 0
+	var fb_pos := Vector3.ZERO
+	for vpid_v in victim_dmg.keys():
+		var vpid: int = int(vpid_v)
+		var total_d: int = int(victim_dmg[vpid])
+		var was_hs: bool = bool(victim_hs.get(vpid, false))
+		fb_dmg += total_d
+		if was_hs or fb_kind != "headshot":
+			fb_kind = "headshot" if was_hs else "body"
+		fb_pos = victim_pos[vpid]
+	if fb_kind.is_empty() and hit_immortal:
+		fb_kind = "immortal"
+		fb_pos = immortal_pos
+
+	# Broadcast ONE compact VFX RPC for the entire shot / shotgun blast!
+	_rpc_shot_vfx_batch.rpc(shooter_id, muzzle_pos, end_positions, hit_normals, hit_kinds, fb_kind, fb_dmg, fb_pos)
+
+	# Apply aggregated health updates & deaths cleanly
+	for vpid_v in victim_dmg.keys():
+		var vpid: int = int(vpid_v)
+		if not spawned_players.has(vpid):
+			continue
+		var victim := spawned_players[vpid] as PlayerController
+		if victim == null or not victim.is_alive:
+			continue
+		var total_d: int = int(victim_dmg[vpid])
+		var was_hs: bool = bool(victim_hs.get(vpid, false))
+		victim.health = maxi(0, victim.health - total_d)
+		_rpc_update_health.rpc(victim.peer_id, victim.health, total_d, was_hs, shooter.get_authoritative_position())
+		if victim.health <= 0:
+			if _is_free_practice() and victim.peer_id >= 9000:
+				victim.set_dead_state()
+				var lp := get_local_player()
+				if lp != null:
+					lp.play_kill_sfx()
+				structured_killfeed_event.emit(
+					shooter.display_name,
+					GameState.Role.SHOOTER,
+					victim.display_name,
+					GameState.Role.SHOOTER,
+					_get_short_weapon_badge(false),
+					was_hs,
+					false,
+					1
+				)
+				_respawn_practice_dummy_later(victim.peer_id)
+			else:
+				_host_handle_player_death(victim.peer_id, shooter.peer_id, was_hs, false)
 
 
 func _respawn_practice_dummy_later(dummy_id: int) -> void:
 	await get_tree().create_timer(2.0).timeout
-	if not is_instance_valid(self) or not spawned_players.has(dummy_id):
+	if not is_instance_valid(self) or not is_inside_tree() or not spawned_players.has(dummy_id):
 		return
 	var d := spawned_players[dummy_id] as PlayerController
 	if d == null or not is_instance_valid(d):
@@ -1527,25 +1654,41 @@ func _rpc_spawn_ping(_sender_id: int, sender_name: String, pos: Vector3, kind: S
 
 
 @rpc("authority", "call_local", "unreliable")
-func _rpc_shot_vfx(shooter_id: int, muzzle_pos: Vector3, end_pos: Vector3, hit_normal: Vector3, hit_kind: String, damage_dealt: int) -> void:
-	var tracer_color := Color(1.0, 0.90, 0.48, 0.95)
-	if hit_kind == "headshot":
-		tracer_color = Color(1.0, 0.30, 0.22, 0.98)
-	elif hit_kind == "immortal":
-		tracer_color = Color(0.88, 0.38, 1.0, 0.98)
+func _rpc_shot_vfx_batch(
+	shooter_id: int,
+	muzzle_pos: Vector3,
+	end_positions: PackedVector3Array,
+	hit_normals: PackedVector3Array,
+	hit_kinds: PackedStringArray,
+	fb_kind: String,
+	fb_dmg: int,
+	fb_pos: Vector3
+) -> void:
+	var count := mini(end_positions.size(), mini(hit_normals.size(), hit_kinds.size()))
+	var is_pellet_spread := (count > 1)
+	for i in range(count):
+		var end_pos: Vector3 = end_positions[i]
+		var hit_normal: Vector3 = hit_normals[i]
+		var hit_kind: String = hit_kinds[i]
+		var tracer_color := Color(1.0, 0.90, 0.48, 0.95)
+		if hit_kind == "headshot":
+			tracer_color = Color(1.0, 0.30, 0.22, 0.98)
+		elif hit_kind == "immortal":
+			tracer_color = Color(0.88, 0.38, 1.0, 0.98)
 
-	BulletTracer.spawn(vfx_container, muzzle_pos, end_pos, tracer_color)
+		BulletTracer.spawn(vfx_container, muzzle_pos, end_pos, tracer_color)
 
-	# Spawn persistent bullet holes on walls/crates/floors + directional impact sparks!
-	if hit_kind == "wall":
-		BulletImpactVfx.spawn_bullet_hole(vfx_container, end_pos, hit_normal)
-		BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(1.0, 0.85, 0.42), 5)
-	elif hit_kind == "immortal":
-		BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(0.9, 0.35, 1.0), 9)
-	elif hit_kind == "headshot":
-		BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(1.0, 0.18, 0.18), 10)
-	elif hit_kind == "body":
-		BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(0.95, 0.22, 0.2), 6)
+		# Spawn persistent bullet holes on walls/crates/floors + directional impact sparks!
+		var spark_n := 3 if is_pellet_spread else 5
+		if hit_kind == "wall":
+			BulletImpactVfx.spawn_bullet_hole(vfx_container, end_pos, hit_normal)
+			BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(1.0, 0.85, 0.42), spark_n)
+		elif hit_kind == "immortal":
+			BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(0.9, 0.35, 1.0), 4 if is_pellet_spread else 9)
+		elif hit_kind == "headshot":
+			BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(1.0, 0.18, 0.18), 5 if is_pellet_spread else 10)
+		elif hit_kind == "body":
+			BulletImpactVfx.spawn_sparks(vfx_container, end_pos, hit_normal, Color(0.95, 0.22, 0.2), 3 if is_pellet_spread else 6)
 
 	var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
 	if shooter_id != local_id and spawned_players.has(shooter_id):
@@ -1556,23 +1699,27 @@ func _rpc_shot_vfx(shooter_id: int, muzzle_pos: Vector3, end_pos: Vector3, hit_n
 			var wsfx := str(GameState.get_weapon_def().get("sfx", "pistol"))
 			shooter.play_world_sfx("pistol_distant" if wsfx == "pistol" else wsfx, -4.0)
 
-	if shooter_id == local_id and hit_kind != "wall" and hit_kind != "sky":
+	if shooter_id == local_id and not fb_kind.is_empty():
 		var local_p := get_local_player()
 		if local_p != null:
-			if hit_kind == "headshot":
+			if fb_kind == "headshot":
 				local_p.play_hit_sfx("headshot", -0.5)
-			elif hit_kind == "immortal":
+			elif fb_kind == "immortal":
 				local_p.play_hit_sfx("ricochet", -1.5)
-			elif hit_kind == "body":
+			elif fb_kind == "body":
 				local_p.play_hit_sfx("hit", -1.0)
-		hit_feedback.emit(hit_kind, damage_dealt, end_pos)
+		hit_feedback.emit(fb_kind, fb_dmg, fb_pos)
 
 
 @rpc("authority", "call_local", "reliable")
-func _rpc_update_health(target_pid: int, new_hp: int) -> void:
+func _rpc_update_health(target_pid: int, new_hp: int, dmg_taken: int = 0, is_headshot: bool = false, attacker_pos: Vector3 = Vector3.ZERO) -> void:
 	if spawned_players.has(target_pid):
 		var p := spawned_players[target_pid] as PlayerController
 		p.health = new_hp
+		var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
+		if target_pid == local_id and dmg_taken > 0 and new_hp > 0:
+			p.apply_local_damage_kick(dmg_taken, is_headshot)
+			local_player_damaged.emit(dmg_taken, new_hp, is_headshot, attacker_pos)
 
 
 # ==============================================================================
@@ -1648,9 +1795,7 @@ func _rpc_on_player_killed(victim_id: int, killer_id: int, is_headshot: bool, is
 
 
 func _host_evaluate_round_outcome() -> void:
-	if GameState.current_phase != GameState.MatchPhase.LIVE:
-		return
-	if GameState.game_mode == GameState.GameMode.HOT_POTATO:
+	if GameState.current_phase != GameState.MatchPhase.LIVE and GameState.current_phase != GameState.MatchPhase.FREEZE_TIME:
 		return
 
 	var active_shooters: Array[int] = []
@@ -1659,6 +1804,11 @@ func _host_evaluate_round_outcome() -> void:
 		var p := spawned_players[pid] as PlayerController
 		if p.role == GameState.Role.SHOOTER and p.is_alive and not p.is_downed:
 			active_shooters.append(pid)
+
+	if GameState.game_mode == GameState.GameMode.HOT_POTATO:
+		if active_shooters.is_empty():
+			_host_end_round_draw("NO QUEDAN CORREDORES")
+		return
 
 	# Case 1: All Shooters/Runners are caught/dead/downed -> The Entity (or Entities!) win the round!
 	if active_shooters.is_empty():
@@ -1850,8 +2000,11 @@ func _host_advance_after_round_end() -> void:
 func _host_sync_mode_props_after_physics() -> void:
 	# Wait 1 physics step so freshly-built map StaticBody3D shapes are registered in PhysicsServer3D,
 	# then snap all Beacons / Cursed Hill points to true floor height and broadcast identically to all peers!
+	var expected_round := GameState.current_round
 	await get_tree().physics_frame
-	if not is_instance_valid(self) or not NetworkManager.is_host():
+	if not is_instance_valid(self) or not is_inside_tree() or not NetworkManager.is_host():
+		return
+	if GameState.current_round != expected_round:
 		return
 	if GameState.game_mode == GameState.GameMode.COOP_BEACONS and not _coop_beacons.is_empty():
 		var synced: Array = []

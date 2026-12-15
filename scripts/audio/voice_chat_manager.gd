@@ -9,6 +9,9 @@ extends Node
 const VOICE_RATE: int = 16000
 const CHUNK_SAMPLES: int = 480 # 30ms @ 16kHz
 const OPEN_MIC_RMS_THRESH: float = 0.016
+const INV_LOG_17: float = 0.3529561238647612 # 1.0 / log(17.0)
+
+static var _decode_lut: PackedFloat32Array = PackedFloat32Array()
 
 var match_controller: Node = null
 var is_local_transmitting: bool = false
@@ -26,7 +29,9 @@ var _peer_streams: Dictionary = {}
 
 
 func _ready() -> void:
+	_ensure_decode_lut()
 	NetworkManager.voice_packet_received.connect(_on_voice_packet_received)
+	NetworkManager.players_updated.connect(_prune_disconnected_peer_streams)
 	GameState.voice_settings_changed.connect(_sync_mic_running)
 	if DisplayServer.get_name() != "headless":
 		_init_mic_capture()
@@ -35,9 +40,34 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	if NetworkManager.voice_packet_received.is_connected(_on_voice_packet_received):
 		NetworkManager.voice_packet_received.disconnect(_on_voice_packet_received)
+	if NetworkManager.players_updated.is_connected(_prune_disconnected_peer_streams):
+		NetworkManager.players_updated.disconnect(_prune_disconnected_peer_streams)
 	if GameState.voice_settings_changed.is_connected(_sync_mic_running):
 		GameState.voice_settings_changed.disconnect(_sync_mic_running)
 	clear_peer_streams()
+
+
+func _prune_disconnected_peer_streams() -> void:
+	for pid in _peer_streams.keys():
+		if not NetworkManager.players.has(pid):
+			var entry: Dictionary = _peer_streams[pid]
+			var pl: Node = entry.get("player", null)
+			if pl != null and is_instance_valid(pl):
+				if pl.get_parent() != null:
+					pl.get_parent().remove_child(pl)
+				pl.queue_free()
+			_peer_streams.erase(pid)
+			speaking_peers.erase(pid)
+
+
+static func _ensure_decode_lut() -> void:
+	if _decode_lut.size() == 256:
+		return
+	_decode_lut.resize(256)
+	for b in range(256):
+		var comp := (float(b) / 255.0) * 2.0 - 1.0
+		var sgn := -1.0 if comp < 0.0 else 1.0
+		_decode_lut[b] = sgn * ((pow(17.0, absf(comp)) - 1.0) / 16.0)
 
 
 func _init_mic_capture() -> void:
@@ -234,12 +264,14 @@ static func _encode_companded_8bit(samples: PackedFloat32Array) -> PackedByteArr
 	for i in range(samples.size()):
 		var x := clampf(samples[i], -1.0, 1.0)
 		var sgn := -1.0 if x < 0.0 else 1.0
-		var comp := sgn * (log(1.0 + 16.0 * absf(x)) / log(17.0))
+		var comp := sgn * (log(1.0 + 16.0 * absf(x)) * INV_LOG_17)
 		out[i] = clampi(int(round((comp * 0.5 + 0.5) * 255.0)), 0, 255)
 	return out
 
 
 static func _decode_companded_8bit(b: int) -> float:
+	if _decode_lut.size() == 256:
+		return _decode_lut[b & 255]
 	var comp := (float(b) / 255.0) * 2.0 - 1.0
 	var sgn := -1.0 if comp < 0.0 else 1.0
 	return sgn * ((pow(17.0, absf(comp)) - 1.0) / 16.0)

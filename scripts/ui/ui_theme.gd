@@ -70,70 +70,89 @@ static func make_hud_box(accent_color: Color = COL_CARD_BORDER, top_bar: int = 2
 	return p
 
 
-static func style_button(btn: Button, variant: String = "subtle", font_sz: int = 14) -> void:
-	var normal_bg := Color(0.10, 0.12, 0.17, 1.0)
-	var hover_bg := Color(0.15, 0.18, 0.25, 1.0)
-	var pressed_bg := Color(0.07, 0.08, 0.12, 1.0)
-	var border_col := Color(0.24, 0.28, 0.38, 1.0)
-	var text_col := COL_TEXT_MAIN
+static var _cached_btn_styles: Dictionary = {}
 
-	match variant:
-		"primary":
-			normal_bg = Color(0.74, 0.11, 0.20, 1.0)
-			hover_bg = Color(0.88, 0.17, 0.27, 1.0)
-			pressed_bg = Color(0.56, 0.08, 0.15, 1.0)
-			border_col = Color(1.0, 0.34, 0.42, 0.85)
-		"accent":
-			normal_bg = Color(0.09, 0.36, 0.48, 1.0)
-			hover_bg = Color(0.13, 0.48, 0.62, 1.0)
-			pressed_bg = Color(0.06, 0.26, 0.36, 1.0)
-			border_col = Color(0.32, 0.82, 0.98, 0.75)
-		"danger":
-			normal_bg = Color(0.20, 0.07, 0.10, 1.0)
-			hover_bg = Color(0.34, 0.10, 0.15, 1.0)
-			pressed_bg = Color(0.14, 0.04, 0.07, 1.0)
-			border_col = Color(0.72, 0.20, 0.28, 0.85)
-			text_col = Color(1.0, 0.78, 0.80, 1.0)
-		"tab_active":
-			normal_bg = Color(0.18, 0.09, 0.13, 1.0)
-			hover_bg = Color(0.24, 0.11, 0.16, 1.0)
-			pressed_bg = Color(0.15, 0.07, 0.10, 1.0)
-			border_col = COL_CRIMSON
-		"preset_active":
-			normal_bg = Color(0.12, 0.38, 0.50, 1.0)
-			hover_bg = Color(0.16, 0.46, 0.60, 1.0)
-			pressed_bg = Color(0.08, 0.28, 0.38, 1.0)
-			border_col = COL_CYAN
-		"play_gold":
-			normal_bg = Color(0.95, 0.72, 0.10, 1.0)
-			hover_bg = Color(1.0, 0.82, 0.22, 1.0)
-			pressed_bg = Color(0.78, 0.56, 0.06, 1.0)
-			border_col = Color(1.0, 0.92, 0.55, 0.95)
-			text_col = Color(0.06, 0.07, 0.10, 1.0)
-		"nav_active":
-			normal_bg = Color(0.10, 0.16, 0.24, 0.92)
-			hover_bg = Color(0.14, 0.22, 0.32, 0.95)
-			pressed_bg = Color(0.08, 0.13, 0.20, 0.92)
-			border_col = COL_CYAN
-			text_col = Color.WHITE
-		"nav_idle":
-			normal_bg = Color(0.04, 0.05, 0.08, 0.42)
-			hover_bg = Color(0.09, 0.12, 0.18, 0.72)
-			pressed_bg = Color(0.06, 0.08, 0.12, 0.72)
-			border_col = Color(0.18, 0.22, 0.32, 0.45)
-			text_col = COL_TEXT_SUB
+
+static func style_button(btn: Button, variant: String = "subtle", font_sz: int = 14) -> void:
+	var st: Dictionary
+	if _cached_btn_styles.has(variant):
+		st = _cached_btn_styles[variant]
+	else:
+		var normal_bg := Color(0.10, 0.12, 0.17, 1.0)
+		var hover_bg := Color(0.15, 0.18, 0.25, 1.0)
+		var pressed_bg := Color(0.07, 0.08, 0.12, 1.0)
+		var border_col := Color(0.24, 0.28, 0.38, 1.0)
+		var text_col := COL_TEXT_MAIN
+
+		match variant:
+			"primary":
+				normal_bg = Color(0.74, 0.11, 0.20, 1.0)
+				hover_bg = Color(0.88, 0.17, 0.27, 1.0)
+				pressed_bg = Color(0.56, 0.08, 0.15, 1.0)
+				border_col = Color(1.0, 0.34, 0.42, 0.85)
+			"accent":
+				normal_bg = Color(0.09, 0.36, 0.48, 1.0)
+				hover_bg = Color(0.13, 0.48, 0.62, 1.0)
+				pressed_bg = Color(0.06, 0.26, 0.36, 1.0)
+				border_col = Color(0.32, 0.82, 0.98, 0.75)
+			"danger":
+				normal_bg = Color(0.20, 0.07, 0.10, 1.0)
+				hover_bg = Color(0.34, 0.10, 0.15, 1.0)
+				pressed_bg = Color(0.14, 0.04, 0.07, 1.0)
+				border_col = Color(0.72, 0.20, 0.28, 0.85)
+				text_col = Color(1.0, 0.78, 0.80, 1.0)
+			"tab_active":
+				normal_bg = Color(0.18, 0.09, 0.13, 1.0)
+				hover_bg = Color(0.24, 0.11, 0.16, 1.0)
+				pressed_bg = Color(0.15, 0.07, 0.10, 1.0)
+				border_col = COL_CRIMSON
+			"preset_active":
+				normal_bg = Color(0.12, 0.38, 0.50, 1.0)
+				hover_bg = Color(0.16, 0.46, 0.60, 1.0)
+				pressed_bg = Color(0.08, 0.28, 0.38, 1.0)
+				border_col = COL_CYAN
+			"play_gold":
+				normal_bg = Color(0.95, 0.72, 0.10, 1.0)
+				hover_bg = Color(1.0, 0.82, 0.22, 1.0)
+				pressed_bg = Color(0.78, 0.56, 0.06, 1.0)
+				border_col = Color(1.0, 0.92, 0.55, 0.95)
+				text_col = Color(0.06, 0.07, 0.10, 1.0)
+			"nav_active":
+				normal_bg = Color(0.10, 0.16, 0.24, 0.92)
+				hover_bg = Color(0.14, 0.22, 0.32, 0.95)
+				pressed_bg = Color(0.08, 0.13, 0.20, 0.92)
+				border_col = COL_CYAN
+				text_col = Color.WHITE
+			"nav_idle":
+				normal_bg = Color(0.04, 0.05, 0.08, 0.42)
+				hover_bg = Color(0.09, 0.12, 0.18, 0.72)
+				pressed_bg = Color(0.06, 0.08, 0.12, 0.72)
+				border_col = Color(0.18, 0.22, 0.32, 0.45)
+				text_col = COL_TEXT_SUB
+
+		st = {
+			"text_col": text_col,
+			"hover_col": Color(0.04, 0.05, 0.08) if variant == "play_gold" else Color.WHITE,
+			"pressed_col": Color(0.04, 0.05, 0.08) if variant == "play_gold" else Color(0.92, 0.94, 0.98),
+			"normal": _btn_sb(normal_bg, border_col),
+			"hover": _btn_sb(hover_bg, border_col.lightened(0.18)),
+			"pressed": _btn_sb(pressed_bg, border_col),
+			"focus": _btn_sb(hover_bg, COL_CYAN),
+			"disabled": _btn_sb(Color(0.07, 0.08, 0.11, 0.7), Color(0.14, 0.16, 0.22, 0.5)),
+		}
+		_cached_btn_styles[variant] = st
 
 	btn.add_theme_font_size_override("font_size", font_sz)
-	btn.add_theme_color_override("font_color", text_col)
-	btn.add_theme_color_override("font_hover_color", Color(0.04, 0.05, 0.08) if variant == "play_gold" else Color.WHITE)
-	btn.add_theme_color_override("font_pressed_color", Color(0.04, 0.05, 0.08) if variant == "play_gold" else Color(0.92, 0.94, 0.98))
+	btn.add_theme_color_override("font_color", st["text_col"])
+	btn.add_theme_color_override("font_hover_color", st["hover_col"])
+	btn.add_theme_color_override("font_pressed_color", st["pressed_col"])
 	btn.add_theme_color_override("font_disabled_color", Color(0.42, 0.46, 0.54, 0.75))
 
-	btn.add_theme_stylebox_override("normal", _btn_sb(normal_bg, border_col))
-	btn.add_theme_stylebox_override("hover", _btn_sb(hover_bg, border_col.lightened(0.18)))
-	btn.add_theme_stylebox_override("pressed", _btn_sb(pressed_bg, border_col))
-	btn.add_theme_stylebox_override("focus", _btn_sb(hover_bg, COL_CYAN))
-	btn.add_theme_stylebox_override("disabled", _btn_sb(Color(0.07, 0.08, 0.11, 0.7), Color(0.14, 0.16, 0.22, 0.5)))
+	btn.add_theme_stylebox_override("normal", st["normal"])
+	btn.add_theme_stylebox_override("hover", st["hover"])
+	btn.add_theme_stylebox_override("pressed", st["pressed"])
+	btn.add_theme_stylebox_override("focus", st["focus"])
+	btn.add_theme_stylebox_override("disabled", st["disabled"])
 
 
 static func _btn_sb(bg: Color, border: Color) -> StyleBoxFlat:
@@ -433,12 +452,22 @@ class KeybindCatcher extends Control:
 	var listening_action: StringName = &""
 	var on_finished: Callable
 
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_VISIBILITY_CHANGED and listening_action != &"":
+			var par := get_parent() as CanvasItem
+			if par == null or not par.is_visible_in_tree():
+				listening_action = &""
+				if on_finished.is_valid():
+					on_finished.call()
+
 	func _input(event: InputEvent) -> void:
 		if listening_action == &"":
 			return
 		var par := get_parent() as CanvasItem
-		if par != null and not par.is_visible_in_tree():
+		if par == null or not par.is_visible_in_tree():
 			listening_action = &""
+			if on_finished.is_valid():
+				on_finished.call()
 			return
 		if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 			var kev := event as InputEventKey
@@ -455,11 +484,20 @@ class KeybindCatcher extends Control:
 			if on_finished.is_valid():
 				on_finished.call()
 		elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			var mb := event as InputEventMouseButton
+			# Ignore scroll wheel & allow clicking other UI buttons (close/tabs/reset) cleanly if outside keybind button!
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.button_index == MOUSE_BUTTON_WHEEL_LEFT or mb.button_index == MOUSE_BUTTON_WHEEL_RIGHT:
+				return
 			GameState.rebind_action_event(listening_action, event)
 			listening_action = &""
 			get_viewport().set_input_as_handled()
 			if on_finished.is_valid():
 				on_finished.call()
+		elif event is InputEventJoypadButton and (event as InputEventJoypadButton).pressed:
+			if (event as InputEventJoypadButton).button_index == JOY_BUTTON_START:
+				listening_action = &""
+				if on_finished.is_valid():
+					on_finished.call()
 
 
 ## Builds a reusable interactive Controls & Keybind Remapper section.

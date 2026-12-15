@@ -149,6 +149,8 @@ var _steam_invite_accept_dialog: ConfirmationDialog
 var _pending_invite_lobby_id: int = 0
 
 var _updating_ui: bool = false
+var _refresh_queued: bool = false
+var _preview_knife_in_locker: bool = false
 var _fps_accum: float = 0.0
 
 
@@ -156,8 +158,8 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_ui()
 
-	NetworkManager.players_updated.connect(_refresh_lobby_ui)
-	NetworkManager.settings_updated.connect(_refresh_lobby_ui)
+	NetworkManager.players_updated.connect(_queue_refresh_lobby_ui)
+	NetworkManager.settings_updated.connect(_queue_refresh_lobby_ui)
 	NetworkManager.status_message.connect(_on_status_message)
 	NetworkManager.connection_failed.connect(_on_status_message)
 	NetworkManager.steam_lobby_ready.connect(_on_steam_lobby_ready)
@@ -174,10 +176,10 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	if NetworkManager.players_updated.is_connected(_refresh_lobby_ui):
-		NetworkManager.players_updated.disconnect(_refresh_lobby_ui)
-	if NetworkManager.settings_updated.is_connected(_refresh_lobby_ui):
-		NetworkManager.settings_updated.disconnect(_refresh_lobby_ui)
+	if NetworkManager.players_updated.is_connected(_queue_refresh_lobby_ui):
+		NetworkManager.players_updated.disconnect(_queue_refresh_lobby_ui)
+	if NetworkManager.settings_updated.is_connected(_queue_refresh_lobby_ui):
+		NetworkManager.settings_updated.disconnect(_queue_refresh_lobby_ui)
 	if NetworkManager.status_message.is_connected(_on_status_message):
 		NetworkManager.status_message.disconnect(_on_status_message)
 	if NetworkManager.connection_failed.is_connected(_on_status_message):
@@ -222,7 +224,19 @@ func _notification(what: int) -> void:
 			else:
 				_lobby_music_player.stop()
 		if visible:
-			_refresh_lobby_ui()
+			_queue_refresh_lobby_ui()
+		else:
+			# Close any floating Window popups & modal overlays so they never trap input over live 3D gameplay!
+			if _mode_info_dialog != null:
+				_mode_info_dialog.hide()
+			if _steam_invite_accept_dialog != null:
+				_steam_invite_accept_dialog.hide()
+			if _settings_overlay != null:
+				_settings_overlay.visible = false
+			if _rules_overlay != null:
+				_rules_overlay.visible = false
+			if _steam_invite_overlay != null:
+				_steam_invite_overlay.visible = false
 
 
 func _process(delta: float) -> void:
@@ -269,12 +283,20 @@ func _refresh_gamepad_settings_ui() -> void:
 	else:
 		_pad_status_lbl.text = "● 🎮 Mando conectado: %s" % pad_name
 		_pad_status_lbl.add_theme_color_override("font_color", Color(0.45, 0.96, 0.62))
-	_pad_sens_slider.value = GameState.gamepad_sensitivity
+	_pad_sens_slider.set_value_no_signal(GameState.gamepad_sensitivity)
 	_pad_sens_lbl.text = "%.1f" % GameState.gamepad_sensitivity
-	_pad_dz_slider.value = GameState.gamepad_deadzone
+	_pad_dz_slider.set_value_no_signal(GameState.gamepad_deadzone)
 	_pad_dz_lbl.text = "%d%%" % int(round(GameState.gamepad_deadzone * 100.0))
-	_pad_vib_chk.button_pressed = GameState.gamepad_vibration
-	_pad_inv_chk.button_pressed = GameState.gamepad_invert_y
+	_pad_vib_chk.set_pressed_no_signal(GameState.gamepad_vibration)
+	_pad_inv_chk.set_pressed_no_signal(GameState.gamepad_invert_y)
+	if _sens_slider != null:
+		_sens_slider.set_value_no_signal(GameState.mouse_sensitivity)
+		if _sens_val_lbl != null:
+			_sens_val_lbl.text = "%.4f" % GameState.mouse_sensitivity
+	if _vfov_slider != null:
+		_vfov_slider.set_value_no_signal(GameState.viewmodel_fov)
+		if _vfov_val_lbl != null:
+			_vfov_val_lbl.text = "%d°" % int(GameState.viewmodel_fov)
 
 
 func _build_ui() -> void:
@@ -676,7 +698,7 @@ func _build_play_page(parent: Control) -> void:
 	_rounds_spin.max_value = 30
 	_rounds_spin.value = GameState.rounds_to_win
 	_rounds_spin.custom_minimum_size = Vector2(92, 30)
-	_rounds_spin.value_changed.connect(_on_host_setting_changed)
+	_rounds_spin.value_changed.connect(_on_rounds_changed)
 	rounds_row.add_child(_rounds_spin)
 
 	# Round duration (seconds)
@@ -711,6 +733,7 @@ func _build_play_page(parent: Control) -> void:
 	_gaze_mode_opt.add_item("Fácil (-100 u/s)", GameState.EntityGazeMode.EASY_SLOW_100)
 	_gaze_mode_opt.add_item("Difícil (Congela 2s)", GameState.EntityGazeMode.HARD_FREEZE_2S)
 	_gaze_mode_opt.add_item("Clásico (Al mirar)", GameState.EntityGazeMode.CLASSIC_STARE)
+	_gaze_mode_opt.add_item("Sin efecto (Imparable)", GameState.EntityGazeMode.NONE_UNSTOPPABLE)
 	_gaze_mode_opt.selected = _gaze_mode_opt.get_item_index(GameState.entity_gaze_mode)
 	_gaze_mode_opt.custom_minimum_size = Vector2(180, 30)
 	UiTheme.style_input(_gaze_mode_opt)
@@ -906,6 +929,7 @@ func _build_locker_page(parent: Control) -> void:
 	_weapon_skin_opt.add_item("USP-S Printstream", 1)
 	_weapon_skin_opt.selected = 1 if GameState.weapon_printstream_skin else 0
 	_weapon_skin_opt.item_selected.connect(func(idx: int) -> void:
+		_preview_knife_in_locker = false
 		GameState.weapon_printstream_skin = (idx == 1)
 		GameState.save_user_settings()
 		_update_3d_squad()
@@ -917,6 +941,7 @@ func _build_locker_page(parent: Control) -> void:
 		_knife_skin_opt.add_item(str(ks["name"]), int(ks["id"]))
 	_knife_skin_opt.selected = clampi(GameState.knife_skin_id, 0, GameState.KNIFE_SKINS.size() - 1)
 	_knife_skin_opt.item_selected.connect(func(idx: int) -> void:
+		_preview_knife_in_locker = true
 		NetworkManager.set_local_knife_skin(_knife_skin_opt.get_item_id(idx))
 		_update_3d_squad()
 	)
@@ -1436,7 +1461,7 @@ func _build_settings_modal() -> void:
 	xs_row.add_child(xs_l)
 	_xhair_size_slider = HSlider.new()
 	_xhair_size_slider.min_value = 3.0
-	_xhair_size_slider.max_value = 20.0
+	_xhair_size_slider.max_value = 16.0
 	_xhair_size_slider.step = 1.0
 	_xhair_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_xhair_size_slider.value = GameState.crosshair_size
@@ -1478,7 +1503,7 @@ func _build_settings_modal() -> void:
 	xg_row.add_child(xg_l)
 	_xhair_gap_slider = HSlider.new()
 	_xhair_gap_slider.min_value = 0.0
-	_xhair_gap_slider.max_value = 16.0
+	_xhair_gap_slider.max_value = 14.0
 	_xhair_gap_slider.step = 0.5
 	_xhair_gap_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_xhair_gap_slider.value = GameState.crosshair_gap
@@ -1674,14 +1699,16 @@ func _build_rules_modal() -> void:
 	_weapon_choice_opt = OptionButton.new()
 	_weapon_choice_opt.add_item("USP-S (20 cuerpo / 50 cabeza)", GameState.WeaponType.USPS)
 	_weapon_choice_opt.add_item("Desert Eagle (45 / 100 1-Tap)", GameState.WeaponType.DEAGLE)
-	_weapon_choice_opt.add_item("Escopeta Recortada (7×12)", GameState.WeaponType.SHOTGUN)
+	_weapon_choice_opt.add_item("Escopeta Pump (7×12)", GameState.WeaponType.SHOTGUN)
 	_weapon_choice_opt.custom_minimum_size = Vector2(265, 32)
 	UiTheme.style_input(_weapon_choice_opt)
 	_weapon_choice_opt.item_selected.connect(func(_i: int) -> void:
 		if _updating_ui:
 			return
+		_preview_knife_in_locker = false
 		GameState.selected_weapon = _weapon_choice_opt.get_selected_id()
 		_sync_rules_summary_btn()
+		_update_3d_squad()
 		_on_host_setting_changed()
 	)
 	w_row.add_child(_weapon_choice_opt)
@@ -2226,7 +2253,16 @@ func _on_game_mode_changed(_idx: int) -> void:
 		_updating_ui = true
 		_map_opt.selected = _map_opt.get_item_index(4)
 		_updating_ui = false
-	if NetworkManager.is_host():
+	if NetworkManager.transport_mode != GameState.TransportMode.NONE and NetworkManager.is_host():
+		_on_host_setting_changed()
+	_update_3d_squad()
+
+
+func _on_rounds_changed(val: float) -> void:
+	if _updating_ui:
+		return
+	GameState.rounds_to_win = clampi(int(round(val)), 1, 30)
+	if NetworkManager.transport_mode != GameState.TransportMode.NONE and NetworkManager.is_host():
 		_on_host_setting_changed()
 
 
@@ -2234,7 +2270,7 @@ func _on_round_duration_changed(val: float) -> void:
 	if _updating_ui:
 		return
 	GameState.round_duration_seconds = clampi(int(round(val)), 15, 300)
-	if NetworkManager.is_host():
+	if NetworkManager.transport_mode != GameState.TransportMode.NONE and NetworkManager.is_host():
 		_on_host_setting_changed()
 
 
@@ -2256,7 +2292,7 @@ func _on_map_changed(_idx: int) -> void:
 
 
 func _on_host_setting_changed(_val: Variant = null) -> void:
-	if _updating_ui or not NetworkManager.is_host():
+	if _updating_ui or NetworkManager.transport_mode == GameState.TransportMode.NONE or not NetworkManager.is_host():
 		return
 	var rounds := int(_rounds_spin.value)
 	var round_dur := int(_round_dur_spin.value) if _round_dur_spin != null else GameState.round_duration_seconds
@@ -2297,6 +2333,8 @@ func _update_3d_squad() -> void:
 			"shooter_skin": NetworkManager.local_shooter_skin,
 			"entity_skin": NetworkManager.local_entity_skin,
 			"glove_skin": NetworkManager.local_glove_skin,
+			"knife_skin": NetworkManager.local_knife_skin,
+			"preview_knife": (_active_page == 1 and _preview_knife_in_locker),
 			"accent": UiTheme.COL_CRIMSON if _preview_as_entity else UiTheme.COL_CYAN,
 		})
 		for bi in range(GameState.MAX_PLAYERS - 1):
@@ -2353,10 +2391,24 @@ func _update_3d_squad() -> void:
 				"shooter_skin": s_id,
 				"entity_skin": e_id,
 				"glove_skin": g_id,
+				"knife_skin": int(info.get("knife_skin", 0)),
+				"preview_knife": (s_idx == 0 and _active_page == 1 and _preview_knife_in_locker),
 				"accent": UiTheme.COL_CRIMSON if show_ent else UiTheme.COL_CYAN,
 			})
 
 	_stage_3d.update_squad_slots(slots)
+
+
+func _queue_refresh_lobby_ui() -> void:
+	if _refresh_queued:
+		return
+	_refresh_queued = true
+	call_deferred("_flush_refresh_lobby_ui")
+
+
+func _flush_refresh_lobby_ui() -> void:
+	_refresh_queued = false
+	_refresh_lobby_ui()
 
 
 func _refresh_lobby_ui() -> void:

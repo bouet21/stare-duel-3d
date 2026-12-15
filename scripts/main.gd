@@ -98,6 +98,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			hud.close_chat(true)
 			get_viewport().set_input_as_handled()
 			return
+		if GameState.current_phase == GameState.MatchPhase.MATCH_END:
+			return
 		var show_pause: bool = not hud.is_pause_visible()
 		hud.set_pause_visible(show_pause)
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if show_pause else Input.MOUSE_MODE_CAPTURED
@@ -129,6 +131,7 @@ func _on_match_start_requested() -> void:
 	_match_controller.killfeed_event.connect(hud.push_killfeed)
 	_match_controller.structured_killfeed_event.connect(hud.push_structured_killfeed)
 	_match_controller.hit_feedback.connect(hud.show_hit_feedback)
+	_match_controller.local_player_damaged.connect(hud.show_damage_taken)
 	_match_controller.local_player_killed.connect(hud.show_death_notice)
 	_match_controller.match_ended_stats.connect(hud.show_match_end_summary)
 	_match_controller.match_state_changed.connect(_bind_local_player_hud)
@@ -141,6 +144,10 @@ func _on_match_start_requested() -> void:
 func _bind_local_player_hud() -> void:
 	if _match_controller == null:
 		return
+	# Clear Match-End MVP overlay & pause menu on ALL clients when Host starts a Rematch (Round 1)!
+	if GameState.current_phase != GameState.MatchPhase.MATCH_END and hud._mvp_backdrop != null and hud._mvp_backdrop.visible:
+		hud.reset_hud_overlays()
+		hud.set_pause_visible(false)
 	if GameState.current_phase == GameState.MatchPhase.FREEZE_TIME and not hud.is_pause_visible():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	var local_p := _match_controller.get_local_player()

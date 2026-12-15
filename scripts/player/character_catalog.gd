@@ -14,6 +14,7 @@ const VICE_GLOVES_SCENE: PackedScene = preload("res://assets/models/csgo-vice-gl
 const USPS_SCENE: PackedScene = preload("res://assets/models/pistol-usp-s-weapon-model-cs2/source/USPS.glb")
 const GHOST_GIRL_SCENE: PackedScene = preload("res://assets/models/ghost-girl-animated/source/shabannn.fbx")
 const GHOST_HEAD_SHADER: Shader = preload("res://assets/shaders/ghost_head.gdshader")
+const GHOST_HEAD_OPAQUE_SHADER: Shader = preload("res://assets/shaders/ghost_head_opaque.gdshader")
 const GHOST_TEX_DIR: String = "res://assets/models/ghost-girl-animated/textures/"
 const CUSTOM_ENTITY_SCENE: PackedScene = preload("res://assets/models/entenuevo/source/enteneuvopormi.fbx")
 const CUSTOM_ENTITY_TEX: Texture2D = preload("res://assets/models/entenuevo/textures/psx2.png")
@@ -360,6 +361,9 @@ static var _cached_psx_entity_mat: StandardMaterial3D = null
 static var _cached_ghost_tex: Dictionary = {}
 static var _cached_ghost_mats: Dictionary = {}
 static var _cached_darryl_rig_data: Dictionary = {}
+static var _cached_darryl_mask_mesh: Mesh = null
+static var _cached_agent_mats: Dictionary = {}
+static var _cached_darryl_tinted_mats: Dictionary = {}
 static var _cached_tp_deagle_mat: StandardMaterial3D = null
 static var _cached_tp_shotgun_mat: StandardMaterial3D = null
 static var _cached_tp_m9_gaze_mat: StandardMaterial3D = null
@@ -493,14 +497,19 @@ static func _build_darryl_rigged_skeleton(root: Node3D, skin: Dictionary = {}) -
 			mi.layers = 1
 			mi.extra_cull_margin = 0.5
 			if use_tint and mi.mesh != null:
+				var tint_key := tint.to_html(false)
 				for s_idx in range(mi.mesh.get_surface_count()):
 					var orig := mi.mesh.surface_get_material(s_idx)
 					if orig is StandardMaterial3D:
-						var dup := (orig as StandardMaterial3D).duplicate() as StandardMaterial3D
-						dup.albedo_color = tint
-						dup.metallic = maxf(dup.metallic, 0.25)
-						dup.roughness = minf(dup.roughness, 0.52)
-						mi.set_surface_override_material(s_idx, dup)
+						var m_key := "%s_%d_%d" % [tint_key, i, s_idx]
+						var cached_m: StandardMaterial3D = _cached_darryl_tinted_mats.get(m_key, null) as StandardMaterial3D
+						if cached_m == null:
+							cached_m = (orig as StandardMaterial3D).duplicate() as StandardMaterial3D
+							cached_m.albedo_color = tint
+							cached_m.metallic = maxf(cached_m.metallic, 0.25)
+							cached_m.roughness = minf(cached_m.roughness, 0.52)
+							_cached_darryl_tinted_mats[m_key] = cached_m
+						mi.set_surface_override_material(s_idx, cached_m)
 			skel.add_child(mi)
 			mi.skeleton = NodePath("..")
 
@@ -1025,10 +1034,13 @@ static func _set_layer_1_recursive(node: Node, disable_shadows: bool = false) ->
 static func _attach_darryl_mask_to_head(skel: Skeleton3D) -> void:
 	if skel == null or skel.find_bone("mixamorig_Head") < 0:
 		return
-	var tmp := DARRYL_SCENE.instantiate()
-	var mask_src := tmp.find_child("Object_9", true, false) as MeshInstance3D
-	if mask_src == null or mask_src.mesh == null:
+	if _cached_darryl_mask_mesh == null:
+		var tmp := DARRYL_SCENE.instantiate()
+		var mask_src := tmp.find_child("Object_9", true, false) as MeshInstance3D
+		if mask_src != null and mask_src.mesh != null:
+			_cached_darryl_mask_mesh = mask_src.mesh
 		tmp.free()
+	if _cached_darryl_mask_mesh == null:
 		return
 
 	var head_att := BoneAttachment3D.new()
@@ -1037,14 +1049,14 @@ static func _attach_darryl_mask_to_head(skel: Skeleton3D) -> void:
 
 	var mask_inst := MeshInstance3D.new()
 	mask_inst.name = "DarrylRealMask"
-	mask_inst.mesh = mask_src.mesh
+	mask_inst.mesh = _cached_darryl_mask_mesh
 	mask_inst.layers = 1
+	mask_inst.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	# Scale Source inches -> meters & position Darryl's real mask cleanly in front of Ch15's face!
 	const MS := 0.0235
 	mask_inst.scale = Vector3(MS, MS, MS)
 	mask_inst.position = Vector3(0.0, -30.52 * MS + 0.095, -2.44 * MS + 0.095)
 	head_att.add_child(mask_inst)
-	tmp.free()
 
 
 static func _build_agent_skeleton_rig(root: Node3D, skin: Dictionary) -> Dictionary:
@@ -1105,14 +1117,20 @@ static func _configure_agent_materials(node: Node, tint: Color) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		mi.layers = 1
+		mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 		if mi.mesh != null:
+			var tkey := tint.to_html(false)
 			for s in range(mi.mesh.get_surface_count()):
 				var orig := mi.mesh.surface_get_material(s)
 				if orig is StandardMaterial3D:
-					var dup := (orig as StandardMaterial3D).duplicate() as StandardMaterial3D
-					dup.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-					dup.albedo_color = Color(tint.r, tint.g, tint.b, 1.0)
-					dup.roughness = clampf(dup.roughness, 0.45, 0.88)
+					var mkey := "%s_%d_%d" % [tkey, orig.get_instance_id(), s]
+					var dup: StandardMaterial3D = _cached_agent_mats.get(mkey, null) as StandardMaterial3D
+					if dup == null:
+						dup = (orig as StandardMaterial3D).duplicate() as StandardMaterial3D
+						dup.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+						dup.albedo_color = Color(tint.r, tint.g, tint.b, 1.0)
+						dup.roughness = clampf(dup.roughness, 0.45, 0.88)
+						_cached_agent_mats[mkey] = dup
 					mi.set_surface_override_material(s, dup)
 	for c in node.get_children():
 		_configure_agent_materials(c, tint)
@@ -1259,7 +1277,7 @@ static func _get_or_build_ghost_materials(skin: Dictionary) -> Dictionary:
 		em_col, em_energy * 1.15, clampf(rough + 0.1, 0.3, 0.95), metal, is_translucent, true
 	)
 	var head_mat := ShaderMaterial.new()
-	head_mat.shader = GHOST_HEAD_SHADER
+	head_mat.shader = GHOST_HEAD_SHADER if is_translucent else GHOST_HEAD_OPAQUE_SHADER
 	head_mat.set_shader_parameter("albedo_tex", _load_ghost_tex("ghost_head_d1.png"))
 	head_mat.set_shader_parameter("normal_tex", _load_ghost_tex("ghost_head_n1.png"))
 	head_mat.set_shader_parameter("body_tint", Color(body_col.r, body_col.g, body_col.b, alpha_val))
@@ -1277,6 +1295,10 @@ static func _get_or_build_ghost_materials(skin: Dictionary) -> Dictionary:
 		Color(hair_col.r, hair_col.g, hair_col.b, 0.85 if is_translucent else 1.0),
 		em_col, em_energy * 0.55, 0.65, 0.05, is_translucent, true
 	)
+	if is_translucent:
+		# Avoid heavy transparent overdraw on 50k-vert hair strands by using hashed alpha!
+		hair_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
+		hair_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
 
 	var mats := {
 		"body": body_mat,
@@ -1495,6 +1517,8 @@ static func _build_third_person_weapon_rig(parent: Node3D) -> Dictionary:
 	usps.name = "ThirdPersonUSPS"
 	usps.rotation.y = PI
 	usps.position = Vector3(0.0, -0.052, 0.085)
+	for ap in usps.find_children("*", "AnimationPlayer", true, false):
+		ap.queue_free()
 	parent.add_child(usps)
 	_set_layer_1_recursive(usps, true)
 	var usps_mi := usps.find_child("weapons_models_usp_silencer_weapon_pist_usp_silencer_vmdl_c_001", true, false) as MeshInstance3D
@@ -1511,9 +1535,16 @@ static func _build_third_person_weapon_rig(parent: Node3D) -> Dictionary:
 	shotgun.visible = false
 	parent.add_child(shotgun)
 
-	# 4. Real 3D M9 Bayonet (6 selectable skins, built lazily on equip!)
+	# 4. Real 3D M9 Bayonet (6 selectable skins, built lazily on equip in exact CS2 1st-person diagonal combat hold!)
 	var knife := Node3D.new()
 	knife.name = "ThirdPersonKnife"
+	var k_blade_dir := Vector3(-0.86, 0.36, -0.36).normalized()
+	var k_ring_dir := Vector3(-0.34, -0.90, 0.26).normalized()
+	var k_bz := -k_blade_dir
+	var k_by := (k_ring_dir - k_bz * k_ring_dir.dot(k_bz)).normalized()
+	var k_bx := k_by.cross(k_bz).normalized()
+	knife.basis = Basis(k_bx, k_by, k_bz).orthonormalized()
+	knife.position = Vector3(-0.032, -0.004, -0.030)
 	knife.visible = false
 	parent.add_child(knife)
 
@@ -1627,8 +1658,8 @@ static func _ensure_tp_knife_skin(w_rig: Dictionary, skin_id: int) -> void:
 			mi.mesh = b_mesh
 			mi.material_override = _cached_tp_m9_gaze_mat
 			mi.rotation_degrees = Vector3(0.0, 180.0, 0.0)
-			mi.scale = Vector3(1.22, 1.22, 1.22)
-			mi.position = Vector3(0.0, 0.0, -0.052)
+			mi.scale = Vector3(1.24, 1.24, 1.24)
+			mi.position = Vector3(0.0, 0.0, -0.044)
 			holder.add_child(mi)
 	elif clamped == 1 and ResourceLoader.exists(TP_M9_PBR_FBX):
 		var m9_scn := load(TP_M9_PBR_FBX) as PackedScene
@@ -1648,8 +1679,8 @@ static func _ensure_tp_knife_skin(w_rig: Dictionary, skin_id: int) -> void:
 			for m_node in inst.find_children("*", "MeshInstance3D", true, false):
 				(m_node as MeshInstance3D).material_override = _cached_tp_m9_pbr_mat
 			inst.rotation_degrees = Vector3(0.0, 180.0, 0.0)
-			inst.scale = Vector3(1.22, 1.22, 1.22)
-			inst.position = Vector3(0.0, 0.0, -0.042)
+			inst.scale = Vector3(1.24, 1.24, 1.24)
+			inst.position = Vector3(0.014, 0.0, 0.008)
 			holder.add_child(inst)
 	elif ResourceLoader.exists(TP_M9_SET_GLB):
 		var set_names: Array[String] = ["M9 Bayonet BLUE_0", "M9 Bayonet GOLD_1", "M9 Bayonet GRADIENT_2", "M9 Bayonet SIMPLE_3"]
@@ -1661,7 +1692,7 @@ static func _ensure_tp_knife_skin(w_rig: Dictionary, skin_id: int) -> void:
 			if picked != null:
 				var piv := Node3D.new()
 				piv.basis = Basis(Vector3(0.0, -1.0, 0.0), Vector3(0.0, 0.0, 1.0), Vector3(-1.0, 0.0, 0.0)).scaled(Vector3(0.095, 0.095, 0.095))
-				piv.position = Vector3(0.0, 0.010, -0.052)
+				piv.position = Vector3(0.0, 0.018, -0.024)
 				for sub in picked.get_children():
 					if sub is MeshInstance3D:
 						var dup := (sub as MeshInstance3D).duplicate() as MeshInstance3D

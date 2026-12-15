@@ -76,6 +76,11 @@ func _build_stage() -> void:
 	_viewport.name = "LobbyStageViewport"
 	_viewport.own_world_3d = true
 	_viewport.handle_input_locally = false
+	_viewport.positional_shadow_atlas_size = 0
+	_viewport.positional_shadow_atlas_quad_0 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
+	_viewport.positional_shadow_atlas_quad_1 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
+	_viewport.positional_shadow_atlas_quad_2 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
+	_viewport.positional_shadow_atlas_quad_3 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
 	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	add_child(_viewport)
 
@@ -329,6 +334,8 @@ func _build_stage() -> void:
 func set_stage_active(active: bool) -> void:
 	visible = active
 	set_process(active)
+	if _world_root != null:
+		_world_root.process_mode = Node.PROCESS_MODE_INHERIT if active else Node.PROCESS_MODE_DISABLED
 	if _viewport != null:
 		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
 
@@ -336,10 +343,11 @@ func set_stage_active(active: bool) -> void:
 func set_camera_mode(mode: int) -> void:
 	_camera_mode = clampi(mode, 0, 1)
 	for i in range(1, _slot_anchors.size()):
-		if _camera_mode != 0:
-			_slot_anchors[i].visible = false
-		else:
-			_slot_anchors[i].visible = (i < 3) or (_slot_keys[i] != "EMPTY" and not _slot_keys[i].is_empty())
+		var vis := false
+		if _camera_mode == 0:
+			vis = (i < 3) or (_slot_keys[i] != "EMPTY" and not _slot_keys[i].is_empty())
+		_slot_anchors[i].visible = vis
+		_slot_anchors[i].process_mode = Node.PROCESS_MODE_INHERIT if vis else Node.PROCESS_MODE_DISABLED
 
 
 func reset_hero_rotation() -> void:
@@ -376,9 +384,13 @@ func update_squad_slots(slots: Array[Dictionary]) -> void:
 		var holder := _slot_rig_holders[i]
 
 		if i >= 3:
-			_slot_anchors[i].visible = occupied and (_camera_mode == 0)
+			var vis_hi := occupied and (_camera_mode == 0)
+			_slot_anchors[i].visible = vis_hi
+			_slot_anchors[i].process_mode = Node.PROCESS_MODE_INHERIT if vis_hi else Node.PROCESS_MODE_DISABLED
 		elif i >= 1:
-			_slot_anchors[i].visible = (_camera_mode == 0)
+			var vis_mid := (_camera_mode == 0)
+			_slot_anchors[i].visible = vis_mid
+			_slot_anchors[i].process_mode = Node.PROCESS_MODE_INHERIT if vis_mid else Node.PROCESS_MODE_DISABLED
 
 		if not occupied:
 			if _slot_keys[i] != "EMPTY":
@@ -423,13 +435,15 @@ func update_squad_slots(slots: Array[Dictionary]) -> void:
 			_slot_rig_dicts[i] = rig_data
 
 		if role == GameState.Role.SHOOTER and not _slot_rig_dicts[i].is_empty():
+			var show_knife := bool(data.get("preview_knife", false))
+			var k_skin := int(data.get("knife_skin", GameState.knife_skin_id))
 			CharacterCatalog.update_third_person_weapon(
 				_slot_rig_dicts[i],
 				GameState.selected_weapon,
-				false,
-				GameState.knife_skin_id,
+				show_knife,
+				k_skin,
 				GameState.weapon_printstream_skin,
-				GameState.is_no_shoot_mode()
+				(not show_knife) and GameState.is_no_shoot_mode()
 			)
 
 
@@ -470,8 +484,10 @@ func _process(delta: float) -> void:
 	if _slot_rig_holders.size() > 0:
 		_slot_rig_holders[0].rotation.y = SLOT_BASE_YAWS[0] + _hero_user_yaw
 
-	# Drive live idle animations on all visible 3D characters
+	# Drive live idle animations ONLY on visible 3D characters
 	for i in range(MAX_SLOTS):
+		if i < _slot_anchors.size() and not _slot_anchors[i].visible:
+			continue
 		var ctrl = _slot_rig_ctrls[i]
 		if ctrl != null and is_instance_valid(ctrl) and ctrl.has_method("update_state"):
 			ctrl.call("update_state", delta, Vector3.ZERO, 0.0, false, false, false)

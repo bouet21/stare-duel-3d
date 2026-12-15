@@ -40,6 +40,8 @@ var _blend_1d: float = 0.0
 var _crouch_blend: float = 0.0
 var _air_blend: float = 0.0
 var _anim_prefix: String = "pistol_"
+var _has_crouch_anim: bool = false
+var _has_jump_anim: bool = false
 var _melee_lunge_t: float = 0.0
 
 
@@ -103,7 +105,8 @@ func _build_2d_locomotion_tree(prefix: String) -> void:
 
 	var prev_node: StringName = &"locomotion"
 
-	if anim_player.has_animation(prefix + "crouch"):
+	_has_crouch_anim = anim_player.has_animation(prefix + "crouch")
+	if _has_crouch_anim:
 		var crouch_anim := AnimationNodeAnimation.new()
 		crouch_anim.animation = prefix + "crouch"
 		var crouch_blend := AnimationNodeBlend2.new()
@@ -113,7 +116,8 @@ func _build_2d_locomotion_tree(prefix: String) -> void:
 		root_tree.connect_node(&"crouch_blend", 1, &"crouch_anim")
 		prev_node = &"crouch_blend"
 
-	if anim_player.has_animation(prefix + "jump"):
+	_has_jump_anim = anim_player.has_animation(prefix + "jump")
+	if _has_jump_anim:
 		var jump_anim := AnimationNodeAnimation.new()
 		jump_anim.animation = prefix + "jump"
 		var air_blend := AnimationNodeBlend2.new()
@@ -254,11 +258,11 @@ func update_state(
 		_blend_2d = _blend_2d.lerp(target_2d, minf(delta * 12.0, 1.0))
 		anim_tree.set("parameters/locomotion/blend_position", _blend_2d)
 
-		if anim_player.has_animation(_anim_prefix + "crouch"):
+		if _has_crouch_anim:
 			_crouch_blend = lerpf(_crouch_blend, 1.0 if is_crouched else 0.0, minf(delta * 14.0, 1.0))
 			anim_tree.set("parameters/crouch_blend/blend_amount", _crouch_blend)
 
-		if anim_player.has_animation(_anim_prefix + "jump"):
+		if _has_jump_anim:
 			_air_blend = lerpf(_air_blend, 1.0 if is_in_air else 0.0, minf(delta * 14.0, 1.0))
 			anim_tree.set("parameters/air_blend/blend_amount", _air_blend)
 

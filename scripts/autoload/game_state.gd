@@ -50,6 +50,7 @@ enum EntityGazeMode {
 	CLASSIC_STARE = 0,
 	HARD_FREEZE_2S = 1,
 	EASY_SLOW_100 = 2,
+	NONE_UNSTOPPABLE = 3,
 }
 
 enum TransportMode {

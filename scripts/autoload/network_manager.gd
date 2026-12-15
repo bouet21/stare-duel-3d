@@ -60,17 +60,18 @@ func _process(delta: float) -> void:
 	if steam_initialized and _steam_singleton != null:
 		_steam_singleton.call("run_callbacks")
 	if multiplayer.multiplayer_peer != null and transport_mode != GameState.TransportMode.NONE and transport_mode != GameState.TransportMode.SOLO_PRACTICE:
-		if is_host():
-			_ping_bcast_accum += delta
-			if _ping_bcast_accum >= 1.8:
-				_ping_bcast_accum = 0.0
-				player_pings[1] = 0
-				_rpc_sync_pings.rpc(player_pings)
-		else:
-			_ping_send_accum += delta
-			if _ping_send_accum >= 1.5:
-				_ping_send_accum = 0.0
-				_rpc_ping_req.rpc_id(1, Time.get_ticks_msec())
+		if multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
+			if is_host():
+				_ping_bcast_accum += delta
+				if _ping_bcast_accum >= 1.8:
+					_ping_bcast_accum = 0.0
+					player_pings[1] = 0
+					_rpc_sync_pings.rpc(player_pings)
+			else:
+				_ping_send_accum += delta
+				if _ping_send_accum >= 1.5:
+					_ping_send_accum = 0.0
+					_rpc_ping_req.rpc_id(1, Time.get_ticks_msec())
 
 
 func _detect_and_init_steam() -> void:
@@ -366,6 +367,10 @@ func _on_steam_lobby_created(connect_result: int, created_lobby_id: int) -> void
 
 
 func _on_steam_lobby_joined(joined_lobby_id: int, _permissions: int, _locked: bool, response: int) -> void:
+	if transport_mode != GameState.TransportMode.STEAM:
+		if steam_initialized and _steam_singleton != null and joined_lobby_id != 0:
+			_steam_singleton.call("leaveLobby", joined_lobby_id)
+		return
 	if response != 1:
 		connection_failed.emit("No se pudo entrar al lobby de Steam (código %d)." % response)
 		disconnect_session()
@@ -451,6 +456,7 @@ func _on_peer_connected(peer_id: int) -> void:
 
 
 func _on_peer_disconnected(peer_id: int) -> void:
+	player_pings.erase(peer_id)
 	if players.has(peer_id):
 		var left_name: String = str(players[peer_id].get("name", "Jugador"))
 		players.erase(peer_id)
@@ -485,6 +491,11 @@ func _rpc_register_player(player_name: String, player_steam_id: int, shooter_ski
 	if not is_host():
 		return
 	var sender_id: int = multiplayer.get_remote_sender_id()
+	if not players.has(sender_id):
+		if GameState.current_phase != GameState.MatchPhase.LOBBY or players.size() >= GameState.MAX_PLAYERS:
+			if multiplayer.multiplayer_peer != null:
+				multiplayer.multiplayer_peer.disconnect_peer(sender_id)
+			return
 	players[sender_id] = _make_player_entry(_clean_name(player_name), player_steam_id, shooter_skin, entity_skin, glove_skin, knife_skin)
 	_sync_lobby_state_to_all()
 
@@ -558,7 +569,7 @@ func host_update_settings(rounds_to_win: int, entity_mode: int, chosen_entity_id
 	if round_duration >= 15:
 		GameState.round_duration_seconds = clampi(round_duration, 15, 300)
 	if gaze_mode >= 0:
-		GameState.entity_gaze_mode = clampi(gaze_mode, 0, 2)
+		GameState.entity_gaze_mode = clampi(gaze_mode, 0, 3)
 	if not match_opts.is_empty():
 		GameState.apply_match_options_dict(match_opts)
 	_sync_lobby_state_to_all()
@@ -574,6 +585,8 @@ func host_start_match() -> void:
 	for pid in players.keys():
 		players[pid]["score"] = 0
 	reset_match_stats()
+	if steam_initialized and steam_lobby_id != 0 and _steam_singleton != null and _steam_singleton.has_method("setLobbyJoinable"):
+		_steam_singleton.call("setLobbyJoinable", steam_lobby_id, false)
 	_sync_lobby_state_to_all()
 	_rpc_start_match.rpc()
 
@@ -736,6 +749,8 @@ func _rpc_host_relay_voice(sender_pid: int, pcm_bytes: PackedByteArray) -> void:
 func host_return_to_lobby() -> void:
 	if not is_host():
 		return
+	if steam_initialized and steam_lobby_id != 0 and _steam_singleton != null and _steam_singleton.has_method("setLobbyJoinable"):
+		_steam_singleton.call("setLobbyJoinable", steam_lobby_id, true)
 	_rpc_return_to_lobby.rpc()
 
 
@@ -774,7 +789,7 @@ func _rpc_receive_lobby_state(
 	GameState.selected_map_id = synced_map_id
 	GameState.game_mode = synced_game_mode
 	GameState.round_duration_seconds = clampi(synced_round_duration, 15, 300)
-	GameState.entity_gaze_mode = clampi(synced_gaze_mode, 0, 2)
+	GameState.entity_gaze_mode = clampi(synced_gaze_mode, 0, 3)
 	if not synced_match_opts.is_empty():
 		GameState.apply_match_options_dict(synced_match_opts)
 	players_updated.emit()

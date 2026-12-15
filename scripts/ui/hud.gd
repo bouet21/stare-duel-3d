@@ -15,10 +15,16 @@ class CrosshairOverlay extends Control:
 	var hit_max_timer: float = 0.24
 	var hit_color: Color = Color.WHITE
 	var hit_is_crit: bool = false
+	var dmg_arc_timer: float = 0.0
+	var dmg_arc_max: float = 0.72
+	var dmg_arc_angle: float = 0.0
+	var dmg_arc_has_dir: bool = false
+	var dmg_arc_crit: bool = false
 	var _last_spread: float = -1.0
 	var _last_entity: bool = false
 	var _last_frozen: bool = false
 	var _had_hit: bool = false
+	var _had_dmg_arc: bool = false
 
 	func _process(delta: float) -> void:
 		var dirty := false
@@ -28,6 +34,14 @@ class CrosshairOverlay extends Control:
 			_had_hit = true
 		elif _had_hit:
 			_had_hit = false
+			dirty = true
+
+		if dmg_arc_timer > 0.0:
+			dmg_arc_timer = maxf(0.0, dmg_arc_timer - delta)
+			dirty = true
+			_had_dmg_arc = true
+		elif _had_dmg_arc:
+			_had_dmg_arc = false
 			dirty = true
 
 		if absf(spread_rad - _last_spread) > 0.0004 or is_entity != _last_entity or is_frozen != _last_frozen:
@@ -78,6 +92,25 @@ class CrosshairOverlay extends Control:
 				draw_line(p1, p2, bg_col, w + 2.2)
 				draw_line(p1, p2, hc, w)
 
+		# Sleek directional crimson hit indicator arc pointing toward shooter!
+		if dmg_arc_timer > 0.0 and dmg_arc_has_dir:
+			var a_frac := clampf(dmg_arc_timer / maxf(dmg_arc_max, 0.01), 0.0, 1.0)
+			var alpha := minf(a_frac * 1.45, 0.94)
+			var rad := 66.0 + (1.0 - a_frac) * 8.0
+			var half_span := 0.44 if dmg_arc_crit else 0.34
+			var a_start := dmg_arc_angle - half_span
+			var a_end := dmg_arc_angle + half_span
+			draw_arc(c, rad, a_start, a_end, 16, Color(0.0, 0.0, 0.0, alpha * 0.45), 8.5, true)
+			var arc_col := Color(1.0, 0.24, 0.16, alpha) if dmg_arc_crit else Color(1.0, 0.16, 0.22, alpha)
+			draw_arc(c, rad, a_start, a_end, 16, arc_col, 5.2, true)
+			# Crisp directional chevron tip pointing outward toward attacker
+			var tip_dir := Vector2(cos(dmg_arc_angle), sin(dmg_arc_angle))
+			var perp := Vector2(-tip_dir.y, tip_dir.x)
+			var tip := c + tip_dir * (rad + 11.0)
+			var base_l := c + tip_dir * (rad + 2.0) - perp * 7.5
+			var base_r := c + tip_dir * (rad + 2.0) + perp * 7.5
+			draw_colored_polygon(PackedVector2Array([tip, base_l, base_r]), arc_col)
+
 
 ## Floating Fortnite-style arced damage number popup
 class FloatingDamagePopup extends Label:
@@ -127,6 +160,21 @@ var _banner_sub: Label
 var _banner_timer: float = 0.0
 
 var _hp_lbl: Label
+var _hp_delta_lbl: Label
+var _hp_bar: ProgressBar
+var _hp_bar_fill: StyleBoxFlat
+var _hp_bar_ghost: ProgressBar
+var _hp_ghost_val: float = 100.0
+var _hp_current_val: int = 100
+var _hp_is_low: bool = false
+var _hp_delta_timer: float = 0.0
+var _bl_flash_timer: float = 0.0
+var _bl_normal_sb: StyleBoxFlat
+var _bl_hit_sb: StyleBoxFlat
+var _damage_vignette: ColorRect
+var _damage_vig_mat: ShaderMaterial
+var _damage_vig_intensity: float = 0.0
+var _damage_pulse_t: float = 0.0
 var _bl_panel: PanelContainer
 var _ab_panel: PanelContainer
 var _br_panel: PanelContainer
@@ -210,18 +258,48 @@ var _pause_vfov_lbl: Label
 var _pause_resume_btn: Button
 var _rematch_btn: Button
 var _lobby_btn: Button
+var _cached_ability_key_str: String = "E"
+var _last_mode_obj_text: String = ""
+var _last_spec_is_entity: int = -1
+var _last_spec_speed_str: String = ""
 
 
 func _ready() -> void:
 	_build_hud()
+	_cached_ability_key_str = GameState.get_action_key_label(&"use_ability").to_upper()
 	NetworkManager.players_updated.connect(_on_players_updated_hud)
 	NetworkManager.pings_updated.connect(_on_players_updated_hud)
 	NetworkManager.chat_message_received.connect(_on_chat_message_received)
 	GameState.video_settings_changed.connect(_on_video_settings_changed)
 	GameState.audio_settings_changed.connect(_on_audio_settings_changed)
+	GameState.controls_changed.connect(_on_controls_changed_hud)
 	GameState.crosshair_settings_changed.connect(_on_crosshair_settings_changed)
 	_on_video_settings_changed()
 	_on_audio_settings_changed()
+
+
+func _exit_tree() -> void:
+	if NetworkManager.players_updated.is_connected(_on_players_updated_hud):
+		NetworkManager.players_updated.disconnect(_on_players_updated_hud)
+	if NetworkManager.pings_updated.is_connected(_on_players_updated_hud):
+		NetworkManager.pings_updated.disconnect(_on_players_updated_hud)
+	if NetworkManager.chat_message_received.is_connected(_on_chat_message_received):
+		NetworkManager.chat_message_received.disconnect(_on_chat_message_received)
+	if GameState.video_settings_changed.is_connected(_on_video_settings_changed):
+		GameState.video_settings_changed.disconnect(_on_video_settings_changed)
+	if GameState.audio_settings_changed.is_connected(_on_audio_settings_changed):
+		GameState.audio_settings_changed.disconnect(_on_audio_settings_changed)
+	if GameState.controls_changed.is_connected(_on_controls_changed_hud):
+		GameState.controls_changed.disconnect(_on_controls_changed_hud)
+	if GameState.crosshair_settings_changed.is_connected(_on_crosshair_settings_changed):
+		GameState.crosshair_settings_changed.disconnect(_on_crosshair_settings_changed)
+
+
+func _on_controls_changed_hud() -> void:
+	_cached_ability_key_str = GameState.get_action_key_label(&"use_ability").to_upper()
+	_last_ability_key = ""
+	if _pause_controls_sync_cb.is_valid():
+		_pause_controls_sync_cb.call()
 
 
 func _on_crosshair_settings_changed() -> void:
@@ -298,10 +376,10 @@ func _on_video_settings_changed() -> void:
 	if _pause_video_sync_cb.is_valid():
 		_pause_video_sync_cb.call()
 	if _pause_sens_slider != null:
-		_pause_sens_slider.value = GameState.mouse_sensitivity
+		_pause_sens_slider.set_value_no_signal(GameState.mouse_sensitivity)
 		_pause_sens_lbl.text = "%.4f" % GameState.mouse_sensitivity
 	if _pause_vfov_slider != null:
-		_pause_vfov_slider.value = GameState.viewmodel_fov
+		_pause_vfov_slider.set_value_no_signal(GameState.viewmodel_fov)
 		_pause_vfov_lbl.text = "%d°" % int(GameState.viewmodel_fov)
 
 
@@ -316,6 +394,33 @@ func _build_hud() -> void:
 	_status_tint_rect.color = Color(0.0, 0.0, 0.0, 0.0)
 	_status_tint_rect.visible = false
 	add_child(_status_tint_rect)
+
+	# 0b. Clean radial crimson edge vignette for incoming damage & low-HP pulse (center stays 100% clear!)
+	_damage_vignette = ColorRect.new()
+	_damage_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_damage_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var vig_shader := Shader.new()
+	vig_shader.code = """
+shader_type canvas_item;
+uniform float hit_intensity : hint_range(0.0, 1.0) = 0.0;
+uniform float low_hp_intensity : hint_range(0.0, 1.0) = 0.0;
+void fragment() {
+	vec2 uv = UV * 2.0 - 1.0;
+	float dist = length(uv * vec2(0.90, 1.02));
+	float edge = smoothstep(0.56, 1.28, dist);
+	float sharp_rim = smoothstep(0.84, 1.34, dist);
+	float a_hit = (edge * 0.36 + sharp_rim * 0.24) * hit_intensity;
+	float a_low = (edge * 0.20 + sharp_rim * 0.16) * low_hp_intensity;
+	float alpha = clamp(a_hit + a_low, 0.0, 0.52);
+	vec3 col = mix(vec3(0.72, 0.04, 0.09), vec3(1.0, 0.14, 0.16), clamp(hit_intensity * 1.1, 0.0, 1.0));
+	COLOR = vec4(col, alpha);
+}
+"""
+	_damage_vig_mat = ShaderMaterial.new()
+	_damage_vig_mat.shader = vig_shader
+	_damage_vignette.material = _damage_vig_mat
+	_damage_vignette.visible = false
+	add_child(_damage_vignette)
 
 	# 1. Entity Frozen full-screen crimson border warning
 	_frozen_overlay = ColorRect.new()
@@ -430,21 +535,73 @@ func _build_hud() -> void:
 	_banner_sub.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94))
 	banner_vbox.add_child(_banner_sub)
 
-	# 6. Bottom Left: HP + CS2 Bhop Speedometer
-	_bl_panel = UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
+	# 6. Bottom Left: HP + Health Bar + Damage Delta + CS2 Bhop Speedometer
+	_bl_normal_sb = UiTheme.make_panel_style(UiTheme.COL_CARD_HUD, Color(0.20, 0.30, 0.42, 0.85), 6, 14, 9, 2)
+	_bl_normal_sb.shadow_size = 6
+	_bl_hit_sb = UiTheme.make_panel_style(Color(0.16, 0.04, 0.06, 0.92), UiTheme.COL_CRIMSON, 6, 14, 9, 2)
+	_bl_hit_sb.shadow_size = 8
+	_bl_panel = PanelContainer.new()
+	_bl_panel.add_theme_stylebox_override("panel", _bl_normal_sb)
+	_bl_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_bl_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_bl_panel.position = Vector2(20, -118)
-	_bl_panel.custom_minimum_size = Vector2(270, 98)
+	_bl_panel.position = Vector2(20, -130)
+	_bl_panel.custom_minimum_size = Vector2(276, 110)
 	add_child(_bl_panel)
 
 	var bl_vbox := VBoxContainer.new()
-	bl_vbox.add_theme_constant_override("separation", 6)
+	bl_vbox.add_theme_constant_override("separation", 5)
 	_bl_panel.add_child(bl_vbox)
+
+	var hp_top_row := HBoxContainer.new()
+	hp_top_row.add_theme_constant_override("separation", 8)
+	bl_vbox.add_child(hp_top_row)
 
 	_hp_lbl = Label.new()
 	_hp_lbl.text = "HP  100"
+	_hp_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_hp_lbl.add_theme_font_size_override("font_size", 24)
-	bl_vbox.add_child(_hp_lbl)
+	hp_top_row.add_child(_hp_lbl)
+
+	_hp_delta_lbl = Label.new()
+	_hp_delta_lbl.text = ""
+	_hp_delta_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_hp_delta_lbl.add_theme_font_size_override("font_size", 18)
+	_hp_delta_lbl.add_theme_color_override("font_color", Color(1.0, 0.28, 0.32))
+	_hp_delta_lbl.visible = false
+	hp_top_row.add_child(_hp_delta_lbl)
+
+	# Sleek HP bar with crimson trailing damage-drain ghost bar so HP loss is unmistakable!
+	var hp_bar_wrap := Control.new()
+	hp_bar_wrap.custom_minimum_size = Vector2(246, 8)
+	bl_vbox.add_child(hp_bar_wrap)
+
+	_hp_bar_ghost = ProgressBar.new()
+	_hp_bar_ghost.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hp_bar_ghost.max_value = 100.0
+	_hp_bar_ghost.value = 100.0
+	_hp_bar_ghost.show_percentage = false
+	var hbg_bg := StyleBoxFlat.new()
+	hbg_bg.bg_color = Color(0.08, 0.10, 0.14, 0.95)
+	hbg_bg.set_corner_radius_all(3)
+	var hbg_fill := StyleBoxFlat.new()
+	hbg_fill.bg_color = Color(1.0, 0.38, 0.34, 0.85)
+	hbg_fill.set_corner_radius_all(3)
+	_hp_bar_ghost.add_theme_stylebox_override("background", hbg_bg)
+	_hp_bar_ghost.add_theme_stylebox_override("fill", hbg_fill)
+	hp_bar_wrap.add_child(_hp_bar_ghost)
+
+	_hp_bar = ProgressBar.new()
+	_hp_bar.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hp_bar.max_value = 100.0
+	_hp_bar.value = 100.0
+	_hp_bar.show_percentage = false
+	var hb_empty := StyleBoxEmpty.new()
+	_hp_bar_fill = StyleBoxFlat.new()
+	_hp_bar_fill.bg_color = Color(0.40, 0.96, 0.56)
+	_hp_bar_fill.set_corner_radius_all(3)
+	_hp_bar.add_theme_stylebox_override("background", hb_empty)
+	_hp_bar.add_theme_stylebox_override("fill", _hp_bar_fill)
+	hp_bar_wrap.add_child(_hp_bar)
 
 	_speed_lbl = Label.new()
 	_speed_lbl.text = "BHOP VEL: 0 / 380 u/s"
@@ -911,8 +1068,8 @@ func show_match_end_summary(winner_peer_id: int, winner_name: String, scores_dic
 		var sb: int = int(scores_dict.get(b, NetworkManager.players[b].get("score", 0)))
 		if sa != sb:
 			return sa > sb
-		var ka: int = int((stats_dict.get(a, {}) as Dictionary).get("kills", 0))
-		var kb: int = int((stats_dict.get(b, {}) as Dictionary).get("kills", 0))
+		var ka: int = int((stats_dict.get(a, stats_dict.get(str(a), {})) as Dictionary).get("kills", 0))
+		var kb: int = int((stats_dict.get(b, stats_dict.get(str(b), {})) as Dictionary).get("kills", 0))
 		return ka > kb
 	)
 
@@ -1231,6 +1388,8 @@ func _build_pause_menu() -> void:
 
 
 func _process(delta: float) -> void:
+	if not visible:
+		return
 	# Update timer display only when the displayed second or round changes
 	var secs := int(ceil(GameState.phase_timer))
 	if secs != _last_timer_sec:
@@ -1279,6 +1438,37 @@ func _process(delta: float) -> void:
 		if _death_notice_timer <= 0.0 and _death_notice_panel != null:
 			_death_notice_panel.visible = false
 			_death_notice_panel.modulate.a = 1.0
+
+	# Smoothly decay radial damage vignette + low-HP pulse + HP ghost drain bar + HP panel impact flash
+	if _damage_vig_intensity > 0.0 or _hp_is_low:
+		_damage_vig_intensity = maxf(0.0, _damage_vig_intensity - delta * 2.15)
+		var low_i := 0.0
+		if _hp_is_low:
+			_damage_pulse_t += delta * 4.2
+			low_i = 0.48 + sin(_damage_pulse_t) * 0.24
+		if _damage_vignette != null and _damage_vig_mat != null:
+			_damage_vignette.visible = (_damage_vig_intensity > 0.005 or low_i > 0.005)
+			_damage_vig_mat.set_shader_parameter("hit_intensity", _damage_vig_intensity)
+			_damage_vig_mat.set_shader_parameter("low_hp_intensity", low_i)
+	elif _damage_vignette != null and _damage_vignette.visible:
+		_damage_vignette.visible = false
+
+	if _hp_ghost_val > float(_hp_current_val):
+		_hp_ghost_val = maxf(float(_hp_current_val), _hp_ghost_val - delta * 46.0)
+		if _hp_bar_ghost != null:
+			_hp_bar_ghost.value = _hp_ghost_val
+
+	if _hp_delta_timer > 0.0:
+		_hp_delta_timer -= delta
+		if _hp_delta_lbl != null:
+			_hp_delta_lbl.modulate.a = clampf(_hp_delta_timer / 0.45, 0.0, 1.0)
+			if _hp_delta_timer <= 0.0:
+				_hp_delta_lbl.visible = false
+
+	if _bl_flash_timer > 0.0:
+		_bl_flash_timer -= delta
+		if _bl_flash_timer <= 0.0 and _bl_panel != null and _bl_normal_sb != null:
+			_bl_panel.add_theme_stylebox_override("panel", _bl_normal_sb)
 
 	var show_tab := Input.is_action_pressed(&"scoreboard") and not _pause_backdrop.visible and not _chat_open and (_mvp_backdrop == null or not _mvp_backdrop.visible)
 	_scoreboard_panel.visible = show_tab
@@ -1349,11 +1539,19 @@ func update_player_state(data: Dictionary) -> void:
 			_top_role_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78) if (is_tag or m == GameState.GameMode.COOP_BEACONS) else UiTheme.COL_CYAN)
 
 	if is_entity:
+		_hp_is_low = false
 		var hp_k := "ENT"
 		if hp_k != _last_hp_key:
 			_last_hp_key = hp_k
 			_hp_lbl.text = "∞ INMORTAL"
 			_hp_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.2))
+			if _hp_bar != null:
+				_hp_bar.value = 100.0
+				_hp_bar_fill.bg_color = UiTheme.COL_CRIMSON
+			if _hp_bar_ghost != null:
+				_hp_bar_ghost.value = 100.0
+			_hp_current_val = 100
+			_hp_ghost_val = 100.0
 		var e_fl := ("_F1" if flash_on else "_F0") if GameState.is_blackout_mode(m) else ""
 		var ammo_k := ("FRZ" if is_frozen else ("POT" if m == GameState.GameMode.HOT_POTATO else ("TAGM" if is_tag else "MEL"))) + e_fl
 		if ammo_k != _last_ammo_key:
@@ -1375,18 +1573,33 @@ func update_player_state(data: Dictionary) -> void:
 				_ammo_lbl.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85))
 	else:
 		var hp: int = int(data.get("health", 100))
+		_hp_current_val = hp
+		_hp_is_low = is_alive and (not is_tag) and (not is_downed) and (hp > 0 and hp <= 35)
+		if float(hp) > _hp_ghost_val:
+			_hp_ghost_val = float(hp)
+			if _hp_bar_ghost != null:
+				_hp_bar_ghost.value = _hp_ghost_val
 		var hp_k := "DOWN" if is_downed else (("TAG_OK" if is_alive else "TAG_OUT") if is_tag else (str(hp) if is_alive else "DEAD"))
 		if hp_k != _last_hp_key:
 			_last_hp_key = hp_k
 			if is_downed:
 				_hp_lbl.text = "🆘 DERRIBADO · ESPERA REVIVE"
 				_hp_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+				if _hp_bar != null:
+					_hp_bar.value = 0.0
 			elif is_tag:
 				_hp_lbl.text = "CORREDOR ACTIVO" if is_alive else "PILLADO"
 				_hp_lbl.add_theme_color_override("font_color", Color(0.42, 0.98, 0.68) if is_alive else UiTheme.COL_CRIMSON.lightened(0.1))
+				if _hp_bar != null:
+					_hp_bar.value = 100.0 if is_alive else 0.0
+					_hp_bar_fill.bg_color = Color(0.40, 0.96, 0.68)
 			else:
 				_hp_lbl.text = ("HP  %d" % hp) if is_alive else "ELIMINADO"
-				_hp_lbl.add_theme_color_override("font_color", Color(0.42, 0.98, 0.58) if hp > 40 else UiTheme.COL_CRIMSON.lightened(0.1))
+				var hp_col := Color(0.42, 0.98, 0.58) if hp > 60 else (UiTheme.COL_AMBER if hp > 30 else UiTheme.COL_CRIMSON.lightened(0.12))
+				_hp_lbl.add_theme_color_override("font_color", hp_col if is_alive else UiTheme.COL_CRIMSON.lightened(0.1))
+				if _hp_bar != null:
+					_hp_bar.value = float(hp) if is_alive else 0.0
+					_hp_bar_fill.bg_color = hp_col
 		var is_rel := bool(data.get("is_reloading", false))
 		var ammo_val := int(data.get("ammo", 12))
 		var hold_knife := bool(data.get("holding_knife", false))
@@ -1426,18 +1639,22 @@ func update_player_state(data: Dictionary) -> void:
 	# Special Mode Live Objective Pill (Beacons, Hot Potato, Cursed Hill, Blackout)
 	if _mode_obj_panel != null:
 		if not GameState.mode_objective_text.is_empty():
-			_mode_obj_panel.visible = true
-			_mode_obj_lbl.text = GameState.mode_objective_text
+			if not _mode_obj_panel.visible:
+				_mode_obj_panel.visible = true
+			if GameState.mode_objective_text != _last_mode_obj_text:
+				_last_mode_obj_text = GameState.mode_objective_text
+				_mode_obj_lbl.text = _last_mode_obj_text
 			if GameState.mode_objective_progress >= 0.0:
 				_mode_obj_bar.visible = true
 				_mode_obj_bar.value = clampf(GameState.mode_objective_progress, 0.0, 1.0)
 			else:
 				_mode_obj_bar.visible = false
-		else:
+		elif _mode_obj_panel.visible:
 			_mode_obj_panel.visible = false
+			_last_mode_obj_text = ""
 
-	# Active Ability Cooldown Pill (shows custom rebound key!)
-	var ab_key_str := GameState.get_action_key_label(&"use_ability").to_upper()
+	# Active Ability Cooldown Pill (uses cached rebound key — zero per-frame InputMap queries!)
+	var ab_key_str := _cached_ability_key_str
 	var ab_name: String = str(data.get("ability_name", "Habilidad"))
 	var ab_cd: float = float(data.get("ability_cd", 0.0))
 	var ab_max: float = maxf(float(data.get("ability_max_cd", 7.0)), 0.1)
@@ -1469,13 +1686,16 @@ func update_player_state(data: Dictionary) -> void:
 		var s_frz: bool = bool(data.get("spectating_frozen", false))
 		var s_down: bool = bool(data.get("spectating_downed", false))
 		var s_fp: bool = bool(data.get("spectating_first_person", false))
-		var sig := "%s|%d|%d|%d|%s|%s|%s|%s|%s" % [spec_name, s_role, s_hp, s_spd / 5, s_skin, str(s_bot), str(s_frz), str(s_down), str(s_fp)]
+		var sig := "%s|%d|%d|%s|%s|%s|%s|%s" % [spec_name, s_role, s_hp, s_skin, str(s_bot), str(s_frz), str(s_down), str(s_fp)]
 		if sig != _last_spectate_sig:
 			_last_spectate_sig = sig
 			_spectate_name_lbl.text = spec_name + ("  [BOT]" if s_bot else "")
 			var is_s_ent := (s_role == GameState.Role.ENTITY)
-			var accent := UiTheme.COL_CRIMSON if is_s_ent else UiTheme.COL_CYAN
-			_spectate_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.036, 0.044, 0.068, 0.90), accent, 10, 18, 11, 2))
+			var ent_flag := 1 if is_s_ent else 0
+			if ent_flag != _last_spec_is_entity:
+				_last_spec_is_entity = ent_flag
+				var accent := UiTheme.COL_CRIMSON if is_s_ent else UiTheme.COL_CYAN
+				_spectate_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(Color(0.036, 0.044, 0.068, 0.90), accent, 10, 18, 11, 2))
 			if is_s_ent:
 				_spectate_role_lbl.text = "👁 EL ENTE" + (" · ❄ CONGELADO" if s_frz else "")
 				_spectate_role_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.22))
@@ -1493,8 +1713,11 @@ func update_player_state(data: Dictionary) -> void:
 				_spectate_hp_bar.value = float(s_hp)
 				_spectate_hp_fill.bg_color = hp_col
 			_spectate_cam_lbl.text = "🎥 1ª PERSONA (POV)" if s_fp else "🎥 3ª PERSONA"
-			_spectate_meta_lbl.text = "%d u/s  ·  %s" % [s_spd, s_skin]
 			_spectate_hint_lbl.text = "[Click Izq/Der] Cambiar   ·   [Espacio / R] %s   ·   [1-6] Elegir" % ("Cambiar a 3ª Persona" if s_fp else "Cambiar a 1ª Persona   ·   [Ratón] Girar")
+		var meta_s := "%d u/s  ·  %s" % [(s_spd / 5) * 5, s_skin]
+		if meta_s != _last_spec_speed_str:
+			_last_spec_speed_str = meta_s
+			_spectate_meta_lbl.text = meta_s
 
 		var roster: Array = data.get("spectate_roster", [])
 		var r_sig := ""
@@ -1610,6 +1833,21 @@ func reset_hud_overlays() -> void:
 		_death_notice_panel.modulate.a = 1.0
 	if _death_flash_rect != null:
 		_death_flash_rect.visible = false
+	if _damage_vignette != null:
+		_damage_vignette.visible = false
+	_damage_vig_intensity = 0.0
+	_hp_is_low = false
+	_hp_current_val = 100
+	_hp_ghost_val = 100.0
+	_hp_delta_timer = 0.0
+	_bl_flash_timer = 0.0
+	if _hp_delta_lbl != null:
+		_hp_delta_lbl.visible = false
+	if _bl_panel != null and _bl_normal_sb != null:
+		_bl_panel.add_theme_stylebox_override("panel", _bl_normal_sb)
+	if _crosshair != null:
+		_crosshair.dmg_arc_timer = 0.0
+		_crosshair.dmg_arc_has_dir = false
 	_death_notice_timer = 0.0
 	if _bl_panel != null:
 		_bl_panel.visible = true
@@ -1641,6 +1879,53 @@ func reset_hud_overlays() -> void:
 	_last_spectate_name = ""
 	_last_spectate_sig = ""
 	_last_roster_sig = ""
+
+
+func show_damage_taken(dmg: int, new_hp: int, is_headshot: bool = false, attacker_world_pos: Vector3 = Vector3.ZERO) -> void:
+	# 1. Crisp radial crimson edge vignette (scaled by damage, center view stays 100% clear!)
+	var hit_boost := clampf(0.48 + float(dmg) / 70.0 + (0.20 if is_headshot else 0.0), 0.52, 1.0)
+	_damage_vig_intensity = maxf(_damage_vig_intensity, hit_boost)
+	_hp_current_val = new_hp
+	if _hp_bar != null:
+		_hp_bar.value = float(new_hp)
+	if _damage_vignette != null and _damage_vig_mat != null:
+		_damage_vignette.visible = true
+		_damage_vig_mat.set_shader_parameter("hit_intensity", _damage_vig_intensity)
+
+	# 2. Bottom-Left HP Box crimson impact flash + clear "-DMG" badge
+	if _bl_panel != null and _bl_hit_sb != null:
+		_bl_panel.add_theme_stylebox_override("panel", _bl_hit_sb)
+		_bl_flash_timer = 0.36
+	if _hp_delta_lbl != null:
+		_hp_delta_lbl.text = "-%d%s" % [dmg, " HS" if is_headshot else ""]
+		_hp_delta_lbl.add_theme_color_override("font_color", Color(1.0, 0.78, 0.20) if is_headshot else Color(1.0, 0.28, 0.32))
+		_hp_delta_lbl.modulate.a = 1.0
+		_hp_delta_lbl.visible = true
+		_hp_delta_timer = 0.95
+
+	# 3. Directional crimson hit arc around the crosshair pointing toward attacker!
+	if _crosshair != null and attacker_world_pos != Vector3.ZERO:
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			var to_atk := attacker_world_pos - cam.global_position
+			to_atk.y = 0.0
+			if to_atk.length_squared() > 0.04:
+				var fwd := -cam.global_transform.basis.z
+				fwd.y = 0.0
+				var right := cam.global_transform.basis.x
+				right.y = 0.0
+				if fwd.length_squared() > 0.001 and right.length_squared() > 0.001:
+					fwd = fwd.normalized()
+					right = right.normalized()
+					var dir_h := to_atk.normalized()
+					var local_x := dir_h.dot(right)
+					var local_y := -dir_h.dot(fwd)
+					_crosshair.dmg_arc_angle = atan2(local_y, local_x)
+					_crosshair.dmg_arc_has_dir = true
+					_crosshair.dmg_arc_crit = is_headshot
+					_crosshair.dmg_arc_max = 0.80 if is_headshot else 0.68
+					_crosshair.dmg_arc_timer = _crosshair.dmg_arc_max
+					_crosshair.queue_redraw()
 
 
 func show_death_notice(killer_name: String, killer_role: int, weapon_label: String, is_headshot: bool, is_melee: bool) -> void:
@@ -1893,14 +2178,16 @@ func set_pause_visible(show_pause: bool) -> void:
 	if show_pause:
 		_on_video_settings_changed()
 		_on_audio_settings_changed()
+		if _pause_controls_sync_cb.is_valid():
+			_pause_controls_sync_cb.call()
 		if _pause_sens_slider != null:
-			_pause_sens_slider.value = GameState.mouse_sensitivity
+			_pause_sens_slider.set_value_no_signal(GameState.mouse_sensitivity)
 			_pause_sens_lbl.text = "%.4f" % GameState.mouse_sensitivity
 		if _pause_pad_sens_slider != null:
-			_pause_pad_sens_slider.value = GameState.gamepad_sensitivity
+			_pause_pad_sens_slider.set_value_no_signal(GameState.gamepad_sensitivity)
 			_pause_pad_sens_lbl.text = "%.1f" % GameState.gamepad_sensitivity
 		if _pause_pad_vib_chk != null:
-			_pause_pad_vib_chk.button_pressed = GameState.gamepad_vibration
+			_pause_pad_vib_chk.set_pressed_no_signal(GameState.gamepad_vibration)
 		var is_host := NetworkManager.is_host()
 		_rematch_btn.visible = is_host
 		_lobby_btn.visible = is_host

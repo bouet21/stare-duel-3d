@@ -22,7 +22,9 @@ const TAG_RUN_SPEED: float = 8.25              # 330 u/s equal base speed
 const TAG_BHOP_SPEED: float = 16.0             # 640 u/s equal high-speed bhop/walljump cap!
 const TAG_GROUND_ACCEL: float = 16.5
 const TAG_AIR_ACCEL: float = 165.0
+const TAG_AIR_ACCEL_SHOOTER: float = 220.0
 const TAG_AIR_WISH_CAP: float = 1.0
+const TAG_AIR_WISH_CAP_SHOOTER: float = 1.16
 const TAG_WALLJUMP_PUSH: float = 6.2
 const TAG_WALLJUMP_STRAFE_BOOST: float = 1.85  # +74 u/s equal strafe walljump boost
 
@@ -30,10 +32,12 @@ const GROUND_ACCEL_SHOOTER: float = 11.5
 const GROUND_ACCEL_ENTITY: float = 22.0        # Instant explosive burst the moment Shooter looks away!
 const GROUND_FRICTION: float = 6.0
 const STOP_SPEED: float = 2.4
-const AIR_ACCEL_SHOOTER: float = 120.0
+const AIR_ACCEL_SHOOTER: float = 215.0         # Snappy, responsive Shooter air-strafing for fast bhop ramp-up
 const AIR_ACCEL_ENTITY: float = 220.0          # Razor-sharp air-strafing for rapid bhop gain
-const AIR_WISH_SPEED_CAP_SHOOTER: float = 0.85
+const AIR_WISH_SPEED_CAP_SHOOTER: float = 1.14
 const AIR_WISH_SPEED_CAP_ENTITY: float = 1.15
+const SHOOTER_BHOP_HOP_BOOST: float = 0.95     # +38 u/s per clean timed bhop for Shooters (Classic)
+const SHOOTER_TAG_BHOP_HOP_BOOST: float = 1.35 # +54 u/s per clean timed bhop for Runners (Parkour/Tag)
 const JUMP_BUFFER_WINDOW: float = 0.055        # Tight ~55ms skill window (Space / Wheel Down)
 
 # Skill Walljump parameters (strafing off a wall chains directly into bhop speed!)
@@ -46,6 +50,7 @@ const WALLJUMP_STRAFE_BOOST_ENTITY: float = 2.45    # +98 u/s added into bhop mo
 const WALLJUMP_COOLDOWN: float = 0.24
 const WALLJUMP_COYOTE_WINDOW: float = 0.095
 const WALLJUMP_PROBE_DIST: float = 0.72
+const AI_STEER_ANGLES: Array[float] = [0.42, -0.42, 0.88, -0.88, 1.38, -1.38, PI * 0.72, -PI * 0.72]
 
 const STAND_HEIGHT: float = 1.8
 const CROUCH_HEIGHT: float = 1.15
@@ -100,6 +105,11 @@ var _ai_bhop_phase: float = 0.0
 var _ai_ability_cd: float = 2.5
 var _ai_ammo: int = PISTOL_MAG_SIZE
 var _ai_reload_timer: float = 0.0
+var _ai_steer_accum: float = 0.0
+var _ai_last_steer_res: Dictionary = {}
+var _ai_ray_query: PhysicsRayQueryParameters3D = null
+var _cached_joypad_id: int = -1
+var _cached_ability_info: Dictionary = {}
 var _footstep_player_3d: AudioStreamPlayer3D = null
 var _swap_lock_timer: float = 0.0
 var _frozen_saved_velocity: Vector3 = Vector3.ZERO
@@ -222,6 +232,10 @@ func _ready() -> void:
 	_net_target_yaw = _view_yaw
 
 	if _is_local_authority():
+		var pads := Input.get_connected_joypads()
+		_cached_joypad_id = pads[0] if not pads.is_empty() else -1
+		if not Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+			Input.joy_connection_changed.connect(_on_joy_connection_changed)
 		camera.current = true
 		visuals_root.visible = false
 		name_label.visible = false
@@ -504,6 +518,22 @@ func apply_role_appearance() -> void:
 		name_label.visible = is_alive and (role == GameState.Role.SHOOTER) and (_cloak_timer <= 0.0)
 		_update_flashlight_visuals()
 	_update_downed_ring_visual()
+	_refresh_cached_ability_info()
+
+
+func _refresh_cached_ability_info() -> void:
+	var skin := CharacterCatalog.get_entity_skin(entity_skin_id) if role == GameState.Role.ENTITY else CharacterCatalog.get_shooter_skin(shooter_skin_id)
+	_cached_ability_info = {
+		"id": str(skin.get("ability_id", "dash")),
+		"name": str(skin.get("ability_name", "Dash")),
+		"cd": float(skin.get("ability_cd", 7.0)),
+		"desc": str(skin.get("ability_desc", "")),
+	}
+
+
+func _on_joy_connection_changed(_dev: int, _connected: bool) -> void:
+	var pads := Input.get_connected_joypads()
+	_cached_joypad_id = pads[0] if not pads.is_empty() else -1
 
 
 func get_pistol_mag_size() -> int:
@@ -627,6 +657,8 @@ func set_downed_state(downed: bool) -> void:
 	_sg_reload_sfx_stage = 0
 	_sg_pump_sfx_timer = 0.0
 	velocity = Vector3.ZERO
+	if not downed:
+		is_crouched = false
 	_apply_crouch_geometry(downed)
 	if not downed:
 		health = MAX_HEALTH
@@ -824,14 +856,14 @@ func _is_local_authority() -> bool:
 
 
 func _exit_tree() -> void:
+	if Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.disconnect(_on_joy_connection_changed)
 	_restore_pov_hidden_target()
 
 
 func _restore_pov_hidden_target() -> void:
 	if _pov_hidden_target != null and is_instance_valid(_pov_hidden_target):
-		if _pov_hidden_target.is_alive:
-			_pov_hidden_target.visuals_root.visible = true
-			_pov_hidden_target.name_label.visible = true
+		_pov_hidden_target.apply_role_appearance()
 	_pov_hidden_target = null
 
 
@@ -947,14 +979,13 @@ func _process(delta: float) -> void:
 
 
 func _process_gamepad_look(delta: float) -> void:
+	if _cached_joypad_id < 0:
+		return
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 		return
 	if role == GameState.Role.ENTITY and is_frozen and is_alive:
 		return
-	var pads := Input.get_connected_joypads()
-	if pads.is_empty():
-		return
-	var dev_id: int = pads[0]
+	var dev_id: int = _cached_joypad_id
 	var rx := Input.get_joy_axis(dev_id, JOY_AXIS_RIGHT_X)
 	var ry := Input.get_joy_axis(dev_id, JOY_AXIS_RIGHT_Y)
 	var raw_vec := Vector2(rx, ry)
@@ -1051,7 +1082,9 @@ func _update_spectator_camera(delta: float) -> void:
 		if _pov_hidden_target != target:
 			_restore_pov_hidden_target()
 			_pov_hidden_target = target
+		if target.visuals_root.visible:
 			target.visuals_root.visible = false
+		if target.name_label.visible:
 			target.name_label.visible = false
 		var eye_h := CROUCH_EYE_Y if (target.is_crouched or target.is_downed) else STAND_EYE_Y
 		var eye_pos := target.global_position + Vector3(0.0, eye_h, 0.0)
@@ -1124,7 +1157,6 @@ func _physics_process(delta: float) -> void:
 
 	if not is_alive:
 		_emit_hud_state()
-		_send_network_state(delta)
 		return
 
 	if is_round_locked or is_downed or _swap_lock_timer > 0.0 or (role == GameState.Role.ENTITY and is_frozen):
@@ -1196,7 +1228,7 @@ func _tick_ai_bot(delta: float) -> void:
 		if pid == peer_id:
 			continue
 		var cand := sp[pid] as PlayerController
-		if cand == null or not cand.is_alive or cand.is_downed:
+		if cand == null or not cand.is_alive or cand.is_downed or cand._cloak_timer > 0.0:
 			continue
 		var d := global_position.distance_to(cand.get_authoritative_position())
 		if cand.role == GameState.Role.ENTITY and d < nearest_entity_d:
@@ -1378,10 +1410,13 @@ func _tick_ai_bot(delta: float) -> void:
 
 	var on_slope := is_on_floor() and get_floor_normal().y < 0.96
 	var climbing_stairs := (_ai_climb_phase == 2) or on_slope
-	var steer_res := _ai_steer_obstacles(desired_move, climbing_stairs)
-	desired_move = steer_res["dir"]
-	var clear_ahead: bool = bool(steer_res["clear_ahead"])
-	var low_ledge_ahead: bool = bool(steer_res["low_ledge"])
+	_ai_steer_accum += delta
+	if _ai_steer_accum >= 0.05 or _ai_last_steer_res.is_empty():
+		_ai_steer_accum = 0.0
+		_ai_last_steer_res = _ai_steer_obstacles(desired_move, climbing_stairs)
+	desired_move = _ai_last_steer_res["dir"]
+	var clear_ahead: bool = bool(_ai_last_steer_res["clear_ahead"])
+	var low_ledge_ahead: bool = bool(_ai_last_steer_res["low_ledge"])
 
 	# ==========================================================================
 	# REAL CS2 BUNNYHOP, AIR-STRAFE & WALLJUMP MOVEMENT FOR AI BOTS!
@@ -1549,13 +1584,20 @@ func _ai_steer_obstacles(desired_dir: Vector3, climbing_stairs: bool) -> Diction
 	var low_o := global_position + Vector3(0.0, 0.36, 0.0)
 	var probe_dist := 1.45 if climbing_stairs else 2.2
 
-	var fwd_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(waist, waist + base_d * probe_dist, 1))
+	if _ai_ray_query == null:
+		_ai_ray_query = PhysicsRayQueryParameters3D.new()
+		_ai_ray_query.collision_mask = 1
+	_ai_ray_query.from = waist
+	_ai_ray_query.to = waist + base_d * probe_dist
+	var fwd_hit := space.intersect_ray(_ai_ray_query)
 	var fwd_blocked := not _ai_is_walkable_hit(fwd_hit)
 
 	# Check jumpable low crate / ledge (blocked at ankles, clear at waist!)
 	var low_ledge := false
 	if not fwd_blocked and not climbing_stairs:
-		var low_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(low_o, low_o + base_d * 1.15, 1))
+		_ai_ray_query.from = low_o
+		_ai_ray_query.to = low_o + base_d * 1.15
+		var low_hit := space.intersect_ray(_ai_ray_query)
 		if not _ai_is_walkable_hit(low_hit):
 			low_ledge = true
 
@@ -1563,12 +1605,13 @@ func _ai_steer_obstacles(desired_dir: Vector3, climbing_stairs: bool) -> Diction
 		return {"dir": base_d, "clear_ahead": not low_ledge, "low_ledge": low_ledge}
 
 	# 7-ray fan steering: find cleanest walkable direction around pillars/walls
-	var angles: Array[float] = [0.42, -0.42, 0.88, -0.88, 1.38, -1.38, PI * 0.72, -PI * 0.72]
 	var best_dir := base_d
 	var best_score := -999.0
-	for ang in angles:
+	_ai_ray_query.from = waist
+	for ang in AI_STEER_ANGLES:
 		var cand_d := base_d.rotated(Vector3.UP, ang)
-		var h := space.intersect_ray(PhysicsRayQueryParameters3D.create(waist, waist + cand_d * 3.2, 1))
+		_ai_ray_query.to = waist + cand_d * 3.2
+		var h := space.intersect_ray(_ai_ray_query)
 		var clearance := 3.2
 		if not _ai_is_walkable_hit(h):
 			clearance = waist.distance_to(h["position"])
@@ -1608,6 +1651,7 @@ func _ai_try_use_ability(move_dir: Vector3, look_dir: Vector3, enemy_dist: float
 		f_dir = -global_transform.basis.z
 	f_dir = f_dir.normalized()
 
+	var ability_arg := look_dir
 	match ab_id:
 		"dash", "spectral_lunge", "shadow_surge":
 			_speed_boost_timer = 0.65
@@ -1615,6 +1659,47 @@ func _ai_try_use_ability(move_dir: Vector3, look_dir: Vector3, enemy_dist: float
 			velocity.x = f_dir.x * 13.8
 			velocity.z = f_dir.z * 13.8
 			velocity.y = maxf(velocity.y, 2.8)
+		"void_blink":
+			var space_b := get_world_3d().direct_space_state
+			var b_start := global_position + Vector3(0.0, 1.35, 0.0)
+			var b_end := b_start + f_dir * 8.5
+			if space_b != null:
+				var bq := PhysicsRayQueryParameters3D.create(b_start, b_end, 1)
+				bq.exclude = [get_rid()]
+				var bh := space_b.intersect_ray(bq)
+				if not bh.is_empty():
+					b_end = (bh["position"] as Vector3) + (bh["normal"] as Vector3) * 0.75
+			var feet_b := b_end - Vector3(0.0, 1.35, 0.0)
+			if space_b != null:
+				var fq := PhysicsRayQueryParameters3D.create(b_end, feet_b - Vector3(0.0, 1.5, 0.0), 1)
+				fq.exclude = [get_rid()]
+				var fh := space_b.intersect_ray(fq)
+				if not fh.is_empty():
+					feet_b.y = (fh["position"] as Vector3).y + 0.08
+				else:
+					feet_b.y = global_position.y
+			global_position = feet_b
+			reset_physics_interpolation()
+			velocity.y = maxf(velocity.y, 1.4)
+			ability_arg = feet_b + Vector3(0.0, 1.0, 0.0)
+		"time_rewind":
+			# Bots without recorded history do a safe defensive speed burst & keep valid world pos
+			_slow_timer = 0.0
+			_speed_boost_timer = 1.1
+			_speed_boost_mult = 1.32
+			velocity.x = f_dir.x * 12.0
+			velocity.z = f_dir.z * 12.0
+			velocity.y = maxf(velocity.y, 2.4)
+			ability_arg = global_position + Vector3(0.0, 1.0, 0.0)
+		"grapple_pull":
+			var g_start := global_position + Vector3(0.0, 1.35, 0.0)
+			var g_anchor := g_start + (f_dir + Vector3(0.0, 0.25, 0.0)).normalized() * 14.0
+			_speed_boost_timer = 0.85
+			_speed_boost_mult = 1.38
+			velocity.x = f_dir.x * 13.5
+			velocity.z = f_dir.z * 13.5
+			velocity.y = maxf(velocity.y, 6.4)
+			ability_arg = g_anchor
 		"super_jump", "low_grav_surge", "lightning_chain":
 			_low_grav_timer = 2.5 if ab_id == "low_grav_surge" else 0.0
 			_speed_boost_timer = 1.4
@@ -1642,7 +1727,7 @@ func _ai_try_use_ability(move_dir: Vector3, look_dir: Vector3, enemy_dist: float
 			velocity.y = maxf(velocity.y, 3.0)
 
 	if match_controller != null and match_controller.has_method("host_execute_bot_ability"):
-		match_controller.call("host_execute_bot_ability", peer_id, ab_id, global_position + Vector3(0.0, 1.0, 0.0), look_dir)
+		match_controller.call("host_execute_bot_ability", peer_id, ab_id, global_position + Vector3(0.0, 1.0, 0.0), ability_arg)
 
 
 func _broadcast_bot_transform(delta: float) -> void:
@@ -1795,6 +1880,16 @@ func _process_cs_movement(delta: float) -> void:
 		if want_jump:
 			velocity.y = JUMP_VELOCITY
 			_jump_buffer = 0.0
+			# Shooters/Runners gain bhop speed noticeably faster on clean timed hops (Entity unchanged!)
+			if role == GameState.Role.SHOOTER and not is_crouched and wish_dir.length_squared() > 0.01:
+				var pre_h := Vector3(velocity.x, 0.0, velocity.z)
+				var pre_spd := pre_h.length()
+				if pre_spd >= max_run_speed * 0.72:
+					var hop_add := SHOOTER_TAG_BHOP_HOP_BOOST if is_tag else SHOOTER_BHOP_HOP_BOOST
+					var boosted_spd := minf(pre_spd + hop_add, max_bhop_speed)
+					var hop_dir := (pre_h.normalized() * 0.78 + wish_dir * 0.22).normalized()
+					velocity.x = hop_dir.x * boosted_spd
+					velocity.z = hop_dir.z * boosted_spd
 			_apply_air_accelerate(wish_dir, max_run_speed, delta)
 			_air_hspeed_memory = Vector2(velocity.x, velocity.z).length()
 		else:
@@ -2005,17 +2100,27 @@ func _apply_air_accelerate(wish_dir: Vector3, wish_speed: float, delta: float) -
 	if wish_dir.length_squared() < 0.0001:
 		return
 	var is_tag := GameState.is_chase_speed_mode()
-	var wish_cap := TAG_AIR_WISH_CAP if is_tag else (AIR_WISH_SPEED_CAP_ENTITY if role == GameState.Role.ENTITY else AIR_WISH_SPEED_CAP_SHOOTER)
+	var wish_cap := (TAG_AIR_WISH_CAP_SHOOTER if role == GameState.Role.SHOOTER else TAG_AIR_WISH_CAP) if is_tag else (AIR_WISH_SPEED_CAP_ENTITY if role == GameState.Role.ENTITY else AIR_WISH_SPEED_CAP_SHOOTER)
 	var capped_wish := minf(wish_speed, wish_cap)
 	var hvel := Vector3(velocity.x, 0.0, velocity.z)
 	var current_speed := hvel.dot(wish_dir)
 	var add_speed := capped_wish - current_speed
 	if add_speed <= 0.0:
 		return
-	var air_accel := TAG_AIR_ACCEL if is_tag else (AIR_ACCEL_ENTITY if role == GameState.Role.ENTITY else AIR_ACCEL_SHOOTER)
+	var air_accel := (TAG_AIR_ACCEL_SHOOTER if role == GameState.Role.SHOOTER else TAG_AIR_ACCEL) if is_tag else (AIR_ACCEL_ENTITY if role == GameState.Role.ENTITY else AIR_ACCEL_SHOOTER)
 	var accel_speed := minf(air_accel * delta * wish_speed, add_speed)
 	velocity.x += wish_dir.x * accel_speed
 	velocity.z += wish_dir.z * accel_speed
+
+
+func apply_local_damage_kick(dmg_taken: int, is_headshot: bool) -> void:
+	if not _is_local_authority() or not is_alive:
+		return
+	var kick_sign := 1.0 if randf() >= 0.5 else -1.0
+	var kick_amt := clampf(float(dmg_taken) / 60.0, 0.25, 1.0)
+	_cam_roll = clampf(_cam_roll + kick_sign * (0.065 if is_headshot else 0.042) * kick_amt, -0.10, 0.10)
+	play_hit_sfx("death_thud" if is_headshot else "hit", -6.0 if is_headshot else -8.0)
+	GameState.rumble_gamepad(0.55 if is_headshot else 0.36, 0.42 if is_headshot else 0.24, 0.11 if is_headshot else 0.075)
 
 
 func _process_combat_input() -> void:
@@ -2097,13 +2202,9 @@ func _process_combat_input() -> void:
 
 
 func get_current_ability_info() -> Dictionary:
-	var skin := CharacterCatalog.get_entity_skin(entity_skin_id) if role == GameState.Role.ENTITY else CharacterCatalog.get_shooter_skin(shooter_skin_id)
-	return {
-		"id": str(skin.get("ability_id", "dash")),
-		"name": str(skin.get("ability_name", "Dash")),
-		"cd": float(skin.get("ability_cd", 7.0)),
-		"desc": str(skin.get("ability_desc", "")),
-	}
+	if _cached_ability_info.is_empty():
+		_refresh_cached_ability_info()
+	return _cached_ability_info
 
 
 func _trigger_character_ability() -> void:
@@ -2429,12 +2530,12 @@ func _fire_pistol() -> void:
 	var forward := -camera.global_transform.basis.z
 	var right := camera.global_transform.basis.x
 	var up := camera.global_transform.basis.y
-	var shot_dirs: Array[Vector3] = []
-	for _pi in range(pellets):
+	var shot_dirs := PackedVector3Array()
+	shot_dirs.resize(pellets)
+	for pi in range(pellets):
 		var rand_angle := randf() * TAU
 		var rand_radius := randf() * spread
-		var sdir := (forward + right * (cos(rand_angle) * rand_radius) + up * (sin(rand_angle) * rand_radius)).normalized()
-		shot_dirs.append(sdir)
+		shot_dirs[pi] = (forward + right * (cos(rand_angle) * rand_radius) + up * (sin(rand_angle) * rand_radius)).normalized()
 
 	var recoil_deg := float(wdef.get("recoil_deg", 1.15))
 	_recoil_bloom = minf(_recoil_bloom + 0.018 * clampf(recoil_deg / 1.15, 1.0, 2.4), 0.085)
@@ -2452,8 +2553,7 @@ func _fire_pistol() -> void:
 
 	if match_controller != null:
 		var muzzle := pistol_viewmodel.get_muzzle_world_position()
-		for sdir in shot_dirs:
-			match_controller.request_shooter_fire.rpc_id(1, camera.global_position, sdir, muzzle)
+		match_controller.request_shooter_fire.rpc_id(1, camera.global_position, shot_dirs, muzzle)
 
 
 func _perform_entity_melee() -> void:
