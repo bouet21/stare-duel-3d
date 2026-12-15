@@ -21,6 +21,7 @@ var local_player_name: String = "Jugador"
 var local_shooter_skin: int = 0
 var local_entity_skin: int = 0
 var local_glove_skin: int = 0
+var local_knife_skin: int = 0
 
 # peer_id (int) -> { "name": String, "steam_id": int, "score": int, "role": int, "shooter_skin": int, "entity_skin": int, "glove_skin": int }
 var players: Dictionary = {}
@@ -45,6 +46,7 @@ func _ready() -> void:
 	local_shooter_skin = clampi(GameState.saved_shooter_skin, 0, CharacterCatalog.SHOOTER_SKINS.size() - 1)
 	local_entity_skin = clampi(GameState.saved_entity_skin, 0, CharacterCatalog.ENTITY_SKINS.size() - 1)
 	local_glove_skin = clampi(GameState.saved_glove_skin, 0, CharacterCatalog.GLOVE_SKINS.size() - 1)
+	local_knife_skin = clampi(GameState.knife_skin_id, 0, GameState.KNIFE_SKINS.size() - 1)
 	_detect_and_init_steam()
 
 	multiplayer.peer_connected.connect(_on_peer_connected)
@@ -463,7 +465,7 @@ func _on_peer_disconnected(peer_id: int) -> void:
 
 func _on_connected_to_server() -> void:
 	status_message.emit("Conectado a la sala!")
-	_rpc_register_player.rpc_id(1, local_player_name, steam_id, local_shooter_skin, local_entity_skin, local_glove_skin)
+	_rpc_register_player.rpc_id(1, local_player_name, steam_id, local_shooter_skin, local_entity_skin, local_glove_skin, local_knife_skin)
 	connection_succeeded.emit()
 
 
@@ -479,12 +481,36 @@ func _on_server_disconnected() -> void:
 
 
 @rpc("any_peer", "reliable")
-func _rpc_register_player(player_name: String, player_steam_id: int, shooter_skin: int, entity_skin: int, glove_skin: int) -> void:
+func _rpc_register_player(player_name: String, player_steam_id: int, shooter_skin: int, entity_skin: int, glove_skin: int, knife_skin: int = 0) -> void:
 	if not is_host():
 		return
 	var sender_id: int = multiplayer.get_remote_sender_id()
-	players[sender_id] = _make_player_entry(_clean_name(player_name), player_steam_id, shooter_skin, entity_skin, glove_skin)
+	players[sender_id] = _make_player_entry(_clean_name(player_name), player_steam_id, shooter_skin, entity_skin, glove_skin, knife_skin)
 	_sync_lobby_state_to_all()
+
+
+func set_local_knife_skin(knife_skin: int) -> void:
+	local_knife_skin = clampi(knife_skin, 0, GameState.KNIFE_SKINS.size() - 1)
+	GameState.knife_skin_id = local_knife_skin
+	GameState.save_user_settings()
+	if multiplayer.multiplayer_peer == null:
+		return
+	if is_host():
+		if players.has(1):
+			players[1]["knife_skin"] = local_knife_skin
+			_sync_lobby_state_to_all()
+	else:
+		_rpc_update_knife_skin.rpc_id(1, local_knife_skin)
+
+
+@rpc("any_peer", "reliable")
+func _rpc_update_knife_skin(knife_skin: int) -> void:
+	if not is_host():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if players.has(sender_id):
+		players[sender_id]["knife_skin"] = clampi(knife_skin, 0, GameState.KNIFE_SKINS.size() - 1)
+		_sync_lobby_state_to_all()
 
 
 func set_local_character_skins(shooter_skin: int, entity_skin: int, glove_skin: int) -> void:
@@ -766,7 +792,7 @@ func _rpc_return_to_lobby() -> void:
 	return_to_lobby_requested.emit()
 
 
-func _make_player_entry(p_name: String, p_steam_id: int, p_shooter_skin: int = -1, p_entity_skin: int = -1, p_glove_skin: int = -1) -> Dictionary:
+func _make_player_entry(p_name: String, p_steam_id: int, p_shooter_skin: int = -1, p_entity_skin: int = -1, p_glove_skin: int = -1, p_knife_skin: int = -1) -> Dictionary:
 	return {
 		"name": p_name,
 		"steam_id": p_steam_id,
@@ -775,6 +801,7 @@ func _make_player_entry(p_name: String, p_steam_id: int, p_shooter_skin: int = -
 		"shooter_skin": local_shooter_skin if p_shooter_skin < 0 else p_shooter_skin,
 		"entity_skin": local_entity_skin if p_entity_skin < 0 else p_entity_skin,
 		"glove_skin": local_glove_skin if p_glove_skin < 0 else p_glove_skin,
+		"knife_skin": local_knife_skin if p_knife_skin < 0 else p_knife_skin,
 	}
 
 

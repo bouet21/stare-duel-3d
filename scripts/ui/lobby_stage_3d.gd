@@ -39,6 +39,7 @@ var _mote_phases: PackedFloat32Array = PackedFloat32Array()
 var _slot_anchors: Array[Node3D] = []
 var _slot_rig_holders: Array[Node3D] = []
 var _slot_rig_ctrls: Array[Variant] = [null, null, null, null, null, null]
+var _slot_rig_dicts: Array[Dictionary] = [{}, {}, {}, {}, {}, {}]
 var _slot_ring_mats: Array[StandardMaterial3D] = []
 var _slot_name_labels: Array[Label3D] = []
 var _slot_sub_labels: Array[Label3D] = []
@@ -383,6 +384,7 @@ func update_squad_slots(slots: Array[Dictionary]) -> void:
 			if _slot_keys[i] != "EMPTY":
 				_slot_keys[i] = "EMPTY"
 				_slot_rig_ctrls[i] = null
+				_slot_rig_dicts[i] = {}
 				for ch in holder.get_children():
 					holder.remove_child(ch)
 					ch.queue_free()
@@ -418,6 +420,17 @@ func update_squad_slots(slots: Array[Dictionary]) -> void:
 			_slot_keys[i] = cache_key
 			var rig_data := CharacterCatalog.build_character_rig(holder, role, s_skin, e_skin, g_skin)
 			_slot_rig_ctrls[i] = rig_data.get("rig_controller", null)
+			_slot_rig_dicts[i] = rig_data
+
+		if role == GameState.Role.SHOOTER and not _slot_rig_dicts[i].is_empty():
+			CharacterCatalog.update_third_person_weapon(
+				_slot_rig_dicts[i],
+				GameState.selected_weapon,
+				false,
+				GameState.knife_skin_id,
+				GameState.weapon_printstream_skin,
+				GameState.is_no_shoot_mode()
+			)
 
 
 func _gui_input(event: InputEvent) -> void:

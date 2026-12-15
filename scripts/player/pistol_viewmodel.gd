@@ -95,6 +95,8 @@ var _holding_knife: bool = false
 var _inspect_timer: float = 0.0
 var _knife_slash_timer: float = 0.0
 var _knife_slash_side: float = 1.0
+var _draw_timer: float = 0.0
+var _shotgun_shell_stage: int = 0
 var _usps_skel: Skeleton3D = null
 var _usps_slide_bone: int = -1
 var _usps_slide_rest_pos: Vector3 = Vector3.ZERO
@@ -626,7 +628,7 @@ func _sync_cs_gloves_pose() -> void:
 		_arms_skel.set_bone_pose_position(_arm_r_bone, _arm_r_base_pos)
 		_arms_skel.set_bone_pose_rotation(_arm_r_bone, _arm_r_base_rot)
 
-	var is_shotgun_pose: bool = (not _holding_knife) and (_active_weapon_id == GameState.WeaponType.SHOTGUN) and (not _is_reloading)
+	var is_shotgun_pose: bool = (not _holding_knife) and (_active_weapon_id == GameState.WeaponType.SHOTGUN)
 	var is_knife_pose: bool = _holding_knife
 	# Use native Arms_Mak sleeves for USP-S / Deagle, and seamless BoneAttachment3D sleeves bolted directly
 	# onto arm_lower_L / arm_lower_R for Knife & Two-Handed Shotgun (zero detached sleeves or floating scraps!)
@@ -640,6 +642,12 @@ func _sync_cs_gloves_pose() -> void:
 	var pump_back: float = _compute_pump_offset() if is_shotgun_pose else 0.0
 	if _shotgun_pump_node != null:
 		_shotgun_pump_node.position = _shotgun_pump_rest_pos + Vector3(-0.30 * pump_back, 0.0, 0.0)
+	var sg_shell_dip := 0.0
+	if is_shotgun_pose and _is_reloading:
+		var rp := clampf(_reload_elapsed / maxf(_reload_duration, 0.1), 0.0, 1.0)
+		if rp >= 0.12 and rp < 0.78:
+			# 3 rhythmic shell-loading dips under the loading port
+			sg_shell_dip = absf(sin(((rp - 0.12) / 0.66) * PI * 3.0))
 
 	var t_src_inv := _t_src_vm.affine_inverse()
 	var b_vm_to_dst := _t_dst_vm.basis.orthonormalized().inverse()
@@ -693,8 +701,8 @@ func _sync_cs_gloves_pose() -> void:
 				var p_xf := _get_rel_xform(_shotgun_pump_node)
 				# Grip_Lp local AABB bottom surface is y ~ -0.072 in FBX units
 				pump_bottom_vm = p_xf * Vector3(0.0, -0.074, 0.0)
-			# Seat cupped palm squarely centered UNDER the brown wooden pump forend (zero barrel clipping!)
-			var palm_contact := pump_bottom_vm + Vector3(0.004, -0.020, 0.008)
+			# Seat cupped palm squarely centered UNDER the brown wooden pump forend (or dipping under loading port during reload!)
+			var palm_contact := pump_bottom_vm + Vector3(0.004, -0.020 - sg_shell_dip * 0.065, 0.008 + sg_shell_dip * 0.14)
 			target_vm_pos = palm_contact - target_vm_anat.z * 0.086 + target_vm_anat.y * 0.022
 			target_forearm_dir = Vector3(0.26, 0.14, -0.32).normalized()
 
@@ -1050,10 +1058,13 @@ func _rebuild_m9_knife_skin(skin_id: int) -> void:
 	_configure_viewmodel_meshes(_knife_root)
 
 
-func set_weapon_mode(weapon_id: int, holding_knife: bool) -> void:
+func set_weapon_mode(weapon_id: int, holding_knife: bool, play_draw: bool = false) -> void:
+	var changed := (weapon_id != _active_weapon_id) or (holding_knife != _holding_knife)
 	_active_weapon_id = weapon_id
 	_holding_knife = holding_knife
 	_inspect_timer = 0.0
+	if play_draw or changed:
+		_draw_timer = 0.28
 	if _usps_root != null:
 		_usps_root.visible = (not holding_knife) and (weapon_id == GameState.WeaponType.USPS)
 		_usps_root.scale = Vector3(0.0095, 0.0095, 0.0095)
@@ -1149,6 +1160,8 @@ func reset_weapon_state() -> void:
 	_inspect_timer = 0.0
 	_knife_slash_timer = 0.0
 	_shotgun_pump_timer = 0.0
+	_draw_timer = 0.0
+	_shotgun_shell_stage = 0
 	if _muzzle_flash_group != null:
 		_muzzle_flash_group.visible = false
 	if _muzzle_flash_light != null:
@@ -1178,33 +1191,47 @@ func trigger_fire_effect(world_vfx_parent: Node, is_last_round: bool = false) ->
 	_slide_locked_empty = is_last_round
 	_shot_flip_sign = -_shot_flip_sign
 	if _active_weapon_id == GameState.WeaponType.SHOTGUN:
-		_shotgun_pump_timer = 0.42
-
-	# Punchy 2nd-order spring impulse: rearward kickback + upward muzzle flip + crisp wrist roll
-	_recoil_pos.z = minf(_recoil_pos.z + 0.013, 0.044)
-	_recoil_pos.y = minf(_recoil_pos.y + 0.004, 0.018)
-	_recoil_pos_vel += Vector3(
-		randf_range(-0.045, 0.045) + _shot_flip_sign * 0.025,
-		randf_range(0.055, 0.095),
-		randf_range(0.58, 0.72)
-	)
-	_recoil_rot.x = minf(_recoil_rot.x + 0.046, 0.16)
-	_recoil_rot_vel += Vector3(
-		randf_range(2.25, 2.75),
-		randf_range(-0.34, 0.34),
-		_shot_flip_sign * randf_range(0.55, 0.95)
-	)
+		_shotgun_pump_timer = 0.44
+		# Heavy 12-gauge shoulder kickback + booming barrel lift
+		_recoil_pos.z = minf(_recoil_pos.z + 0.032, 0.055)
+		_recoil_pos.y = minf(_recoil_pos.y + 0.010, 0.028)
+		_recoil_pos_vel += Vector3(randf_range(-0.04, 0.04), randf_range(0.11, 0.16), randf_range(1.05, 1.25))
+		_recoil_rot.x = minf(_recoil_rot.x + 0.085, 0.22)
+		_recoil_rot_vel += Vector3(randf_range(3.3, 4.0), randf_range(-0.28, 0.28), _shot_flip_sign * randf_range(0.45, 0.75))
+	elif _active_weapon_id == GameState.WeaponType.DEAGLE:
+		# Iconic heavy .50 AE Desert Eagle muzzle flip & rearward kick
+		_recoil_pos.z = minf(_recoil_pos.z + 0.022, 0.052)
+		_recoil_pos.y = minf(_recoil_pos.y + 0.008, 0.024)
+		_recoil_pos_vel += Vector3(randf_range(-0.05, 0.05) + _shot_flip_sign * 0.03, randf_range(0.10, 0.15), randf_range(0.82, 0.98))
+		_recoil_rot.x = minf(_recoil_rot.x + 0.075, 0.22)
+		_recoil_rot_vel += Vector3(randf_range(3.2, 3.8), randf_range(-0.42, 0.42), _shot_flip_sign * randf_range(0.75, 1.15))
+	else:
+		# Tight, surgical suppressed USP-S recoil
+		_recoil_pos.z = minf(_recoil_pos.z + 0.013, 0.044)
+		_recoil_pos.y = minf(_recoil_pos.y + 0.004, 0.018)
+		_recoil_pos_vel += Vector3(
+			randf_range(-0.045, 0.045) + _shot_flip_sign * 0.025,
+			randf_range(0.055, 0.095),
+			randf_range(0.58, 0.72)
+		)
+		_recoil_rot.x = minf(_recoil_rot.x + 0.046, 0.16)
+		_recoil_rot_vel += Vector3(
+			randf_range(2.25, 2.75),
+			randf_range(-0.34, 0.34),
+			_shot_flip_sign * randf_range(0.55, 0.95)
+		)
 
 	if _muzzle_flash_group != null:
 		_muzzle_flash_group.visible = true
 		_muzzle_flash_group.rotation.z = randf() * TAU
-		var s := randf_range(0.86, 1.24)
-		_muzzle_flash_group.scale = Vector3(s, s, randf_range(0.92, 1.28))
+		var s := randf_range(1.15, 1.65) if _active_weapon_id != GameState.WeaponType.USPS else randf_range(0.86, 1.24)
+		_muzzle_flash_group.scale = Vector3(s, s, randf_range(1.1, 1.55) if _active_weapon_id != GameState.WeaponType.USPS else randf_range(0.92, 1.28))
 	if _muzzle_flash_light != null:
 		_muzzle_flash_light.visible = true
-		_muzzle_flash_light.light_energy = randf_range(2.1, 2.8)
+		_muzzle_flash_light.light_energy = randf_range(2.8, 3.6) if _active_weapon_id != GameState.WeaponType.USPS else randf_range(2.1, 2.8)
 
-	if _anim_player != null and _anim_player.has_animation("Rig|MK_Shot"):
+	# Skip Makarov one-hand pistol kick animation when firing the 2-handed Shotgun so hands stay locked on grip & forend!
+	if _anim_player != null and _active_weapon_id != GameState.WeaponType.SHOTGUN and _anim_player.has_animation("Rig|MK_Shot"):
 		_anim_player.stop()
 		_anim_player.play("Rig|MK_Shot", 0.0, 1.45)
 
@@ -1240,7 +1267,13 @@ func trigger_reload(is_empty: bool, duration_seconds: float) -> void:
 	_reload_duration = maxf(duration_seconds, 0.5)
 	_reload_mag_seated = false
 	_reload_slide_released = false
+	_shotgun_shell_stage = 0
 	if _anim_player == null:
+		return
+	# Pump Shotgun uses its own procedural shell-loading + final pump-rack animation (NO Makarov pistol mag animation!)
+	if _active_weapon_id == GameState.WeaponType.SHOTGUN:
+		if _anim_player.has_animation("Rig|MK_Idle"):
+			_anim_player.play("Rig|MK_Idle", 0.08, 1.0)
 		return
 	var anim_name := "Rig|MK_ReloadFull" if (is_empty and _anim_player.has_animation("Rig|MK_ReloadFull")) else "Rig|MK_ReloadFast"
 	if _anim_player.has_animation(anim_name):
@@ -1301,27 +1334,47 @@ func update_animation(
 	_trigger_kick = lerpf(_trigger_kick, 0.0, minf(delta * 28.0, 1.0))
 	_hammer_kick = lerpf(_hammer_kick, 0.0, minf(delta * 18.0, 1.0))
 
-	# Track reload mechanical beats (mag drop, mag seat bump, slide release into battery)
+	# Track reload mechanical beats (mag drop/seat for pistols; 3 shell bumps + final pump rack for Pump Shotgun!)
 	var clip_drop_t: float = 0.0
+	var sg_rel_pos := Vector3.ZERO
+	var sg_rel_rot := Vector3.ZERO
 	if _is_reloading:
 		_reload_elapsed += delta
 		var rprog := clampf(_reload_elapsed / maxf(_reload_duration, 0.1), 0.0, 1.0)
-		if rprog >= 0.14 and rprog < 0.34:
-			clip_drop_t = smoothstep(0.14, 0.34, rprog)
-		elif rprog >= 0.34 and rprog < 0.54:
-			clip_drop_t = 1.0
-		elif rprog >= 0.54 and rprog < 0.72:
-			clip_drop_t = 1.0 - smoothstep(0.54, 0.72, rprog)
-		if rprog >= 0.72 and not _reload_mag_seated:
-			_reload_mag_seated = true
-			_recoil_pos_vel.y += 0.22
-			_recoil_rot_vel.x += 0.45
-		if rprog >= 0.82 and _slide_locked_empty and not _reload_slide_released:
-			_reload_slide_released = true
-			_slide_locked_empty = false
-			_slide_kick = 0.75
-			_recoil_pos_vel.z -= 0.18
-			_recoil_rot_vel.x -= 0.35
+		if _active_weapon_id == GameState.WeaponType.SHOTGUN:
+			var env := smoothstep(0.0, 0.14, rprog) * (1.0 - smoothstep(0.84, 1.0, rprog))
+			sg_rel_pos = Vector3(-0.042 * env, -0.022 * env, 0.028 * env)
+			sg_rel_rot = Vector3(0.24 * env, 0.26 * env, 0.44 * env)
+			var want_stage := 1 if rprog >= 0.22 else 0
+			if rprog >= 0.44:
+				want_stage = 2
+			if rprog >= 0.66:
+				want_stage = 3
+			if want_stage > _shotgun_shell_stage:
+				_shotgun_shell_stage = want_stage
+				_recoil_pos_vel.y += 0.26
+				_recoil_rot_vel.x += 0.38
+			if rprog >= 0.80 and not _reload_slide_released:
+				_reload_slide_released = true
+				_shotgun_pump_timer = 0.42
+				_recoil_pos_vel.z += 0.24
+		else:
+			if rprog >= 0.14 and rprog < 0.34:
+				clip_drop_t = smoothstep(0.14, 0.34, rprog)
+			elif rprog >= 0.34 and rprog < 0.54:
+				clip_drop_t = 1.0
+			elif rprog >= 0.54 and rprog < 0.72:
+				clip_drop_t = 1.0 - smoothstep(0.54, 0.72, rprog)
+			if rprog >= 0.72 and not _reload_mag_seated:
+				_reload_mag_seated = true
+				_recoil_pos_vel.y += 0.22
+				_recoil_rot_vel.x += 0.45
+			if rprog >= 0.82 and _slide_locked_empty and not _reload_slide_released:
+				_reload_slide_released = true
+				_slide_locked_empty = false
+				_slide_kick = 0.75
+				_recoil_pos_vel.z -= 0.18
+				_recoil_rot_vel.x -= 0.35
 
 	# Animate all 4 real CS2 USP-S mechanical bones!
 	if _usps_skel != null:
@@ -1353,22 +1406,37 @@ func update_animation(
 	var breath_x := sin(_breath_time * 1.65) * 0.0022 * move_att
 	var breath_y := sin(_breath_time * 3.30) * 0.0016 * move_att
 
-	var insp_pos := Vector3.ZERO
-	var insp_rot := Vector3.ZERO
+	var insp_pos := sg_rel_pos
+	var insp_rot := sg_rel_rot
+	if _draw_timer > 0.0:
+		_draw_timer = maxf(0.0, _draw_timer - delta)
+		var dt_frac := clampf(_draw_timer / 0.28, 0.0, 1.0)
+		var ease_d := dt_frac * dt_frac
+		insp_pos += Vector3(0.0, -0.14 * ease_d, 0.06 * ease_d)
+		insp_rot += Vector3(-0.36 * ease_d, -0.18 * ease_d if _holding_knife else 0.0, 0.24 * ease_d if _holding_knife else -0.10 * ease_d)
 	if _inspect_timer > 0.0:
 		_inspect_timer = maxf(0.0, _inspect_timer - delta)
 		var iprog := 1.0 - (_inspect_timer / 2.2)
 		var env := sin(clampf(iprog, 0.0, 1.0) * PI)
 		if _holding_knife:
-			insp_pos = Vector3(-0.075 * env, 0.048 * env, -0.025 * env)
-			insp_rot = Vector3(0.28 * env, 0.72 * env, -0.35 * env)
+			insp_pos += Vector3(-0.055 * env, 0.055 * env, -0.020 * env)
+			insp_rot += Vector3(0.22 * env, 0.42 * env, -0.24 * env)
 			if _knife_blade_pivot != null:
-				_knife_blade_pivot.rotation.z = sin(iprog * TAU) * 1.45
-				_knife_blade_pivot.rotation.y = env * 0.45
+				_knife_blade_pivot.rotation.z = sin(iprog * TAU) * 1.35
+				_knife_blade_pivot.rotation.y = env * 0.35
+		elif _active_weapon_id == GameState.WeaponType.DEAGLE:
+			# Showcase Desert Eagle Sakura slide artwork cleanly across the screen
+			insp_pos += Vector3(-0.085 * env, 0.036 * env, -0.025 * env)
+			var flip_d := sin(iprog * TAU) * 0.45
+			insp_rot += Vector3(0.14 * env, 0.78 * env + flip_d * 0.22, -0.52 * env + flip_d * 0.35)
+		elif _active_weapon_id == GameState.WeaponType.SHOTGUN:
+			# Showcase 4K PBR Pump Shotgun receiver & wood forend
+			insp_pos += Vector3(-0.060 * env, 0.025 * env, 0.015 * env)
+			insp_rot += Vector3(0.16 * env, 0.48 * env, -0.44 * env)
 		else:
-			insp_pos = Vector3(-0.065 * env, 0.032 * env, -0.035 * env)
+			insp_pos += Vector3(-0.065 * env, 0.032 * env, -0.035 * env)
 			var flip := sin(iprog * TAU) * 0.55
-			insp_rot = Vector3(0.18 * env, 0.62 * env + flip * 0.25, -0.58 * env + flip * 0.45)
+			insp_rot += Vector3(0.18 * env, 0.62 * env + flip * 0.25, -0.58 * env + flip * 0.45)
 	elif _knife_blade_pivot != null:
 		_knife_blade_pivot.rotation.z = lerpf(_knife_blade_pivot.rotation.z, 0.0, minf(delta * 14.0, 1.0))
 		_knife_blade_pivot.rotation.y = lerpf(_knife_blade_pivot.rotation.y, 0.0, minf(delta * 14.0, 1.0))

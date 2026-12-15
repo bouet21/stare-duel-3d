@@ -23,7 +23,7 @@ static func has_custom_reload() -> bool:
 
 
 static func prewarm_all() -> void:
-	for sname in ["pistol", "pistol_distant", "deagle", "shotgun", "knife_slash", "knife_draw", "ping_chime", "footstep_stone", "footstep_wood", "footstep_metal", "reload_start", "reload_finish", "hit", "headshot", "kill", "ricochet", "wall_impact", "melee", "freeze", "walljump", "walljump_strafe", "ability_dash", "ability_jump", "ability_cloak", "ability_pulse", "ability_blink", "spring_bounce"]:
+	for sname in ["pistol", "pistol_distant", "deagle", "shotgun", "shotgun_pump", "shotgun_shell", "knife_slash", "knife_draw", "gaze_freeze_chime", "ping_chime", "footstep_stone", "footstep_wood", "footstep_metal", "reload_start", "reload_finish", "hit", "headshot", "kill", "ricochet", "wall_impact", "melee", "freeze", "walljump", "walljump_strafe", "ability_dash", "ability_jump", "ability_cloak", "ability_pulse", "ability_blink", "spring_bounce"]:
 		get_sound(sname)
 
 
@@ -95,6 +95,12 @@ static func get_sound(sound_name: String) -> AudioStream:
 			stream = _gen_deagle()
 		"shotgun":
 			stream = _gen_shotgun()
+		"shotgun_pump":
+			stream = _gen_shotgun_pump()
+		"shotgun_shell":
+			stream = _gen_shotgun_shell()
+		"gaze_freeze_chime":
+			stream = _gen_gaze_freeze_chime()
 		"knife_slash":
 			stream = _gen_knife_slash()
 		"knife_draw":
@@ -541,28 +547,39 @@ static func _gen_spring_bounce() -> AudioStreamWAV:
 
 
 static func _gen_deagle() -> AudioStreamWAV:
-	# Heavy .50 AE Desert Eagle cannon crack + metallic bass tail
-	var dur := 0.38
+	# Heavy .50 AE Desert Eagle cannon crack + sharp supersonic transient + resonant metallic slide snap
+	var dur := 0.42
 	var count := int(SAMPLE_RATE * dur)
 	var samples := PackedFloat32Array()
 	samples.resize(count)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 5050
 	var lp: float = 0.0
+	var hp_prev: float = 0.0
+	var hp_out: float = 0.0
 	for i in range(count):
 		var t := float(i) / float(SAMPLE_RATE)
 		var w := rng.randf_range(-1.0, 1.0)
-		lp += clampf(0.45 * exp(-t * 18.0) + 0.05, 0.03, 0.6) * (w - lp)
-		var punch := sin(TAU * maxf(52.0, 195.0 - t * 620.0) * t) * exp(-t * 22.0) * 1.45
-		var crack := w * exp(-t * 48.0) * 1.25
-		var tail := lp * exp(-t * 10.5) * 1.1
-		samples[i] = (punch + crack + tail) * 0.92
+		hp_out = 0.78 * (hp_out + w - hp_prev)
+		hp_prev = w
+		lp += clampf(0.48 * exp(-t * 16.0) + 0.045, 0.03, 0.65) * (w - lp)
+		var punch := sin(TAU * maxf(46.0, 215.0 - t * 680.0) * t) * exp(-t * 20.0) * 1.65
+		var crack := hp_out * exp(-t * 52.0) * 1.35
+		var tail := lp * exp(-t * 9.5) * 1.15
+		var slide := 0.0
+		var st := t - 0.022
+		if st > 0.0 and st < 0.032:
+			slide = hp_out * exp(-st * 190.0) * 0.50
+		samples[i] = (punch + crack + tail + slide) * 0.94
+	var d1 := int(0.048 * SAMPLE_RATE)
+	for i in range(d1, count):
+		samples[i] += samples[i - d1] * 0.18
 	return _make_wav(samples)
 
 
 static func _gen_shotgun() -> AudioStreamWAV:
-	# Deep booming sawed-off shotgun blast + shell echo
-	var dur := 0.44
+	# Deep booming 12-gauge Pump Shotgun blast + wide arena chest thump
+	var dur := 0.48
 	var count := int(SAMPLE_RATE * dur)
 	var samples := PackedFloat32Array()
 	samples.resize(count)
@@ -572,16 +589,90 @@ static func _gen_shotgun() -> AudioStreamWAV:
 	for i in range(count):
 		var t := float(i) / float(SAMPLE_RATE)
 		var w := rng.randf_range(-1.0, 1.0)
-		lp += 0.14 * (w - lp)
-		var boom := sin(TAU * maxf(42.0, 140.0 - t * 420.0) * t) * exp(-t * 14.0) * 1.6
-		var blast := w * exp(-t * 26.0) * 1.15
-		var rumble := lp * exp(-t * 7.8) * 1.3
+		lp += 0.13 * (w - lp)
+		var boom := sin(TAU * maxf(38.0, 148.0 - t * 440.0) * t) * exp(-t * 12.5) * 1.75
+		var blast := w * exp(-t * 24.0) * 1.25
+		var rumble := lp * exp(-t * 7.0) * 1.4
 		samples[i] = (boom + blast + rumble) * 0.95
+	var d1 := int(0.055 * SAMPLE_RATE)
+	for i in range(d1, count):
+		samples[i] += samples[i - d1] * 0.22
+	return _make_wav(samples)
+
+
+static func _gen_shotgun_pump() -> AudioStreamWAV:
+	# Iconic two-stage pump-action rack ("chk-CHK!"): rearward bolt pull + crisp forward chamber lock
+	var dur := 0.30
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 8742
+	var hp_prev: float = 0.0
+	var hp_out: float = 0.0
+	var lp: float = 0.0
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var w := rng.randf_range(-1.0, 1.0)
+		hp_out = 0.78 * (hp_out + w - hp_prev)
+		hp_prev = w
+		lp += 0.26 * (hp_out - lp)
+		var s := 0.0
+		# Stage 1: pull back (0.00..0.11s)
+		if t < 0.11:
+			var e1 := exp(-t * 36.0) * (1.0 - exp(-t * 1600.0))
+			var clack1 := sin(TAU * 680.0 * t) * exp(-t * 65.0) * 0.32
+			s += (lp * 1.1 + clack1) * e1
+		# Stage 2: rack forward & lock (0.13..0.28s)
+		var t2 := t - 0.135
+		if t2 > 0.0:
+			var e2 := exp(-t2 * 32.0) * (1.0 - exp(-t2 * 2200.0))
+			var lock := sin(TAU * 920.0 * t2) * exp(-t2 * 75.0) * 0.42 + sin(TAU * 280.0 * t2) * exp(-t2 * 50.0) * 0.38
+			s += (hp_out * 0.85 + lp * 0.75 + lock) * e2
+		samples[i] = s * 0.88
+	return _make_wav(samples)
+
+
+static func _gen_shotgun_shell() -> AudioStreamWAV:
+	# Tactile brass/plastic shotgun shell click into loading gate
+	var dur := 0.14
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 8799
+	var hp_prev: float = 0.0
+	var hp_out: float = 0.0
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var w := rng.randf_range(-1.0, 1.0)
+		hp_out = 0.80 * (hp_out + w - hp_prev)
+		hp_prev = w
+		var slide := hp_out * exp(-t * 44.0) * 0.48
+		var click_t := maxf(0.0, t - 0.042)
+		var latch := 0.0
+		if t >= 0.042:
+			latch = (sin(TAU * 1120.0 * click_t) * 0.36 + sin(TAU * 340.0 * click_t) * 0.42 + hp_out * 0.45) * exp(-click_t * 85.0)
+		samples[i] = (slide + latch) * 0.82
+	return _make_wav(samples)
+
+
+static func _gen_gaze_freeze_chime() -> AudioStreamWAV:
+	# Clean, subtle non-jumpscare crystalline feedback pulse when locking eyes on the Entity
+	var dur := 0.24
+	var count := int(SAMPLE_RATE * dur)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	for i in range(count):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 15.0) * (1.0 - exp(-t * 450.0))
+		var tone := sin(TAU * 784.0 * t) * 0.45 + sin(TAU * 1174.66 * t) * 0.28 + sin(TAU * 1568.0 * t) * 0.12
+		samples[i] = tone * env * 0.62
 	return _make_wav(samples)
 
 
 static func _gen_knife_slash() -> AudioStreamWAV:
-	var dur := 0.18
+	var dur := 0.20
 	var count := int(SAMPLE_RATE * dur)
 	var samples := PackedFloat32Array()
 	samples.resize(count)
@@ -589,27 +680,40 @@ static func _gen_knife_slash() -> AudioStreamWAV:
 	rng.seed = 3133
 	var hp_prev: float = 0.0
 	var hp_out: float = 0.0
+	var lp: float = 0.0
 	for i in range(count):
 		var t := float(i) / float(SAMPLE_RATE)
 		var w := rng.randf_range(-1.0, 1.0)
-		hp_out = 0.72 * (hp_out + w - hp_prev)
+		hp_out = 0.74 * (hp_out + w - hp_prev)
 		hp_prev = w
-		var env := sin(minf(t / dur, 1.0) * PI) * exp(-t * 11.0)
-		var blade := sin(TAU * (1200.0 + t * 2400.0) * t) * exp(-t * 26.0) * 0.25
-		samples[i] = (hp_out * 0.85 + blade) * env * 0.9
+		lp += 0.24 * (hp_out - lp)
+		var env := sin(minf(t / dur, 1.0) * PI) * exp(-t * 10.5)
+		var blade := sin(TAU * (1380.0 + t * 2600.0) * t) * exp(-t * 28.0) * 0.28
+		samples[i] = (lp * 1.15 + hp_out * 0.45 + blade) * env * 0.92
 	return _make_wav(samples)
 
 
 static func _gen_knife_draw() -> AudioStreamWAV:
-	var dur := 0.16
+	# Crisp metallic M9 Bayonet unsheathe ("shhh-tink!")
+	var dur := 0.22
 	var count := int(SAMPLE_RATE * dur)
 	var samples := PackedFloat32Array()
 	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 3199
+	var hp_prev: float = 0.0
+	var hp_out: float = 0.0
 	for i in range(count):
 		var t := float(i) / float(SAMPLE_RATE)
-		var env := exp(-t * 22.0)
-		var shing := sin(TAU * (1850.0 + t * 3400.0) * t) * 0.45 + sin(TAU * 3650.0 * t) * 0.25
-		samples[i] = shing * env * 0.65
+		var w := rng.randf_range(-1.0, 1.0)
+		hp_out = 0.82 * (hp_out + w - hp_prev)
+		hp_prev = w
+		var scrape := hp_out * sin(minf(t / 0.14, 1.0) * PI) * 0.42 if t < 0.14 else 0.0
+		var ring_t := maxf(0.0, t - 0.045)
+		var shing := 0.0
+		if t >= 0.045:
+			shing = (sin(TAU * (2150.0 + ring_t * 2400.0) * ring_t) * 0.42 + sin(TAU * 4280.0 * ring_t) * 0.22) * exp(-ring_t * 24.0)
+		samples[i] = (scrape + shing) * 0.78
 	return _make_wav(samples)
 
 

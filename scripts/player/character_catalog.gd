@@ -360,6 +360,21 @@ static var _cached_psx_entity_mat: StandardMaterial3D = null
 static var _cached_ghost_tex: Dictionary = {}
 static var _cached_ghost_mats: Dictionary = {}
 static var _cached_darryl_rig_data: Dictionary = {}
+static var _cached_tp_deagle_mat: StandardMaterial3D = null
+static var _cached_tp_shotgun_mat: StandardMaterial3D = null
+static var _cached_tp_m9_gaze_mat: StandardMaterial3D = null
+static var _cached_tp_m9_pbr_mat: StandardMaterial3D = null
+static var _cached_tp_usps_ps_mat: StandardMaterial3D = null
+
+const TP_DEAGLE_OBJ: String = "res://assets/models/deagle-sakura/source/deagle.obj"
+const TP_DEAGLE_TEX: String = "res://assets/models/deagle-sakura/textures/Material__106_-_Default_Texture.png"
+const TP_SHOTGUN_FBX: String = "res://assets/models/shotgun/source/Shotgun.fbx"
+const TP_SHOTGUN_TEX_DIR: String = "res://assets/models/shotgun/textures/"
+const TP_M9_GAZE_OBJ: String = "res://assets/models/bayonet-m9-sparkling-gaze-standoff-2/source/Bayonet.obj"
+const TP_M9_GAZE_TEX: String = "res://assets/models/bayonet-m9-sparkling-gaze-standoff-2/textures/M9_gaze.png"
+const TP_M9_PBR_FBX: String = "res://assets/models/m9-bayonet-knife/source/M9.fbx"
+const TP_M9_PBR_TEX_DIR: String = "res://assets/models/m9-bayonet-knife/textures/"
+const TP_M9_SET_GLB: String = "res://assets/models/3d_m9_bayonet_knife_set.glb"
 
 
 static func get_shooter_skin(idx: int) -> Dictionary:
@@ -463,6 +478,7 @@ static func _build_darryl_rigged_skeleton(root: Node3D, skin: Dictionary = {}) -
 		anim_player.remove_animation_library("")
 	anim_player.add_animation_library("", lib)
 
+	var tp_weapon_rig: Dictionary = {}
 	if skel != null:
 		var rig_data := _get_or_build_darryl_skinned_meshes(skel)
 		var darryl_skin: Skin = rig_data["skin"]
@@ -488,7 +504,7 @@ static func _build_darryl_rigged_skeleton(root: Node3D, skin: Dictionary = {}) -
 			skel.add_child(mi)
 			mi.skeleton = NodePath("..")
 
-		# Attach real 4K CS2 USP-S into Darryl's Right Hand!
+		# Attach real 3rd-person weapons (USP-S, Deagle Sakura, Pump Shotgun PBR, M9 Bayonet 6 skins!) into Darryl's Right Hand!
 		if skel.find_bone("mixamorig_RightHand") >= 0:
 			var hand_att := BoneAttachment3D.new()
 			hand_att.bone_name = "mixamorig_RightHand"
@@ -497,7 +513,7 @@ static func _build_darryl_rigged_skeleton(root: Node3D, skin: Dictionary = {}) -
 			gun_holder.position = Vector3(0.032, 0.088, 0.014)
 			gun_holder.rotation_degrees = Vector3(78.5, -178.3, 93.2)
 			hand_att.add_child(gun_holder)
-			_build_third_person_usps(gun_holder)
+			tp_weapon_rig = _build_third_person_weapon_rig(gun_holder)
 
 	var rig_ctrl := CharacterRigController.new()
 	rig_ctrl.name = "RigController"
@@ -509,6 +525,7 @@ static func _build_darryl_rigged_skeleton(root: Node3D, skin: Dictionary = {}) -
 		"skeleton": skel,
 		"anim_player": anim_player,
 		"rig_controller": rig_ctrl,
+		"weapon_rig": tp_weapon_rig,
 		"is_entity": false,
 	}
 
@@ -1054,7 +1071,8 @@ static func _build_agent_skeleton_rig(root: Node3D, skin: Dictionary) -> Diction
 	var tint: Color = skin["armor_tint"]
 	_configure_agent_materials(model, tint)
 
-	# Attach 3rd-person USP-S Printstream cleanly into mixamorig_RightHand (1:1 meter scale!)
+	# Attach real 3rd-person weapons (USP-S, Deagle Sakura, Pump Shotgun PBR, M9 Bayonet 6 skins!) into mixamorig_RightHand!
+	var tp_weapon_rig: Dictionary = {}
 	if skel != null and skel.find_bone("mixamorig_RightHand") >= 0:
 		var hand_att := BoneAttachment3D.new()
 		hand_att.bone_name = "mixamorig_RightHand"
@@ -1063,7 +1081,7 @@ static func _build_agent_skeleton_rig(root: Node3D, skin: Dictionary) -> Diction
 		gun_holder.position = Vector3(0.032, 0.088, 0.014)
 		gun_holder.rotation_degrees = Vector3(78.5, -178.3, 93.2)
 		hand_att.add_child(gun_holder)
-		_build_third_person_usps(gun_holder)
+		tp_weapon_rig = _build_third_person_weapon_rig(gun_holder)
 
 	if str(skin.get("type", "ch15")) == "ch15_masked":
 		_attach_darryl_mask_to_head(skel)
@@ -1078,6 +1096,7 @@ static func _build_agent_skeleton_rig(root: Node3D, skin: Dictionary) -> Diction
 		"skeleton": skel,
 		"anim_player": anim_player,
 		"rig_controller": rig_ctrl,
+		"weapon_rig": tp_weapon_rig,
 		"is_entity": false,
 	}
 
@@ -1470,12 +1489,267 @@ static func _make_ghost_mat(
 	return mat
 
 
-static func _build_third_person_usps(parent: Node3D) -> void:
-	# Mount the EXACT SAME REAL 4K CS2 USPS.glb in every agent's hand!
+static func _build_third_person_weapon_rig(parent: Node3D) -> Dictionary:
+	# 1. Real 4K CS2 USP-S (default visible)
 	var usps := USPS_SCENE.instantiate() as Node3D
 	usps.name = "ThirdPersonUSPS"
-	# USPS.glb barrel faces +Z; rotate 180 deg so barrel points -Z (same forward convention as gun_holder)
 	usps.rotation.y = PI
 	usps.position = Vector3(0.0, -0.052, 0.085)
 	parent.add_child(usps)
 	_set_layer_1_recursive(usps, true)
+	var usps_mi := usps.find_child("weapons_models_usp_silencer_weapon_pist_usp_silencer_vmdl_c_001", true, false) as MeshInstance3D
+
+	# 2. Real 3D Desert Eagle Sakura (built lazily on first equip or prebuilt lightweight)
+	var deagle := Node3D.new()
+	deagle.name = "ThirdPersonDeagle"
+	deagle.visible = false
+	parent.add_child(deagle)
+
+	# 3. Real 3D Pump Shotgun 4K PBR (built lazily on first equip to save memory when unused!)
+	var shotgun := Node3D.new()
+	shotgun.name = "ThirdPersonShotgun"
+	shotgun.visible = false
+	parent.add_child(shotgun)
+
+	# 4. Real 3D M9 Bayonet (6 selectable skins, built lazily on equip!)
+	var knife := Node3D.new()
+	knife.name = "ThirdPersonKnife"
+	knife.visible = false
+	parent.add_child(knife)
+
+	return {
+		"root": parent,
+		"usps": usps,
+		"usps_mesh": usps_mi,
+		"deagle": deagle,
+		"deagle_built": false,
+		"shotgun": shotgun,
+		"shotgun_built": false,
+		"knife": knife,
+		"knife_skin": -1,
+	}
+
+
+static func _ensure_tp_deagle_built(w_rig: Dictionary) -> void:
+	if bool(w_rig.get("deagle_built", false)):
+		return
+	w_rig["deagle_built"] = true
+	var holder := w_rig.get("deagle", null) as Node3D
+	if holder == null or not ResourceLoader.exists(TP_DEAGLE_OBJ):
+		return
+	var d_mesh := load(TP_DEAGLE_OBJ) as Mesh
+	if d_mesh == null:
+		return
+	if _cached_tp_deagle_mat == null:
+		_cached_tp_deagle_mat = StandardMaterial3D.new()
+		if ResourceLoader.exists(TP_DEAGLE_TEX):
+			_cached_tp_deagle_mat.albedo_texture = load(TP_DEAGLE_TEX) as Texture2D
+		_cached_tp_deagle_mat.metallic = 0.22
+		_cached_tp_deagle_mat.roughness = 0.34
+	var d_aabb := d_mesh.get_aabb()
+	var d_center := d_aabb.position + d_aabb.size * 0.5
+	var piv := Node3D.new()
+	piv.scale = Vector3(0.022, 0.022, 0.022)
+	piv.rotation_degrees = Vector3(0.0, 0.0, 180.0)
+	piv.position = Vector3(0.0, -0.024, -0.032)
+	var mi := MeshInstance3D.new()
+	mi.mesh = d_mesh
+	mi.position = -d_center
+	mi.material_override = _cached_tp_deagle_mat
+	piv.add_child(mi)
+	holder.add_child(piv)
+	_set_layer_1_recursive(holder, true)
+
+
+static func _ensure_tp_shotgun_built(w_rig: Dictionary) -> void:
+	if bool(w_rig.get("shotgun_built", false)):
+		return
+	w_rig["shotgun_built"] = true
+	var holder := w_rig.get("shotgun", null) as Node3D
+	if holder == null or not ResourceLoader.exists(TP_SHOTGUN_FBX):
+		return
+	var sg_scn := load(TP_SHOTGUN_FBX) as PackedScene
+	if sg_scn == null:
+		return
+	if _cached_tp_shotgun_mat == null:
+		_cached_tp_shotgun_mat = StandardMaterial3D.new()
+		if ResourceLoader.exists(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_BC.png"):
+			_cached_tp_shotgun_mat.albedo_texture = load(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_BC.png") as Texture2D
+		_cached_tp_shotgun_mat.albedo_color = Color(1.35, 1.35, 1.35)
+		if ResourceLoader.exists(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_M.png"):
+			_cached_tp_shotgun_mat.metallic = 0.35
+			_cached_tp_shotgun_mat.metallic_texture = load(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_M.png") as Texture2D
+		if ResourceLoader.exists(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_R.png"):
+			_cached_tp_shotgun_mat.roughness = 0.65
+			_cached_tp_shotgun_mat.roughness_texture = load(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_R.png") as Texture2D
+		if ResourceLoader.exists(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_N.png"):
+			_cached_tp_shotgun_mat.normal_enabled = true
+			_cached_tp_shotgun_mat.normal_texture = load(TP_SHOTGUN_TEX_DIR + "DefaultMaterial_N.png") as Texture2D
+	var sg_inst := sg_scn.instantiate() as Node3D
+	for m_node in sg_inst.find_children("*", "MeshInstance3D", true, false):
+		(m_node as MeshInstance3D).material_override = _cached_tp_shotgun_mat
+	var piv := Node3D.new()
+	piv.rotation_degrees = Vector3(0.0, 90.0, 0.0)
+	piv.scale = Vector3(0.28, 0.28, 0.28)
+	piv.position = Vector3(0.0, 0.002, 0.005)
+	sg_inst.position = Vector3(0.425, -1.48, 0.0)
+	piv.add_child(sg_inst)
+	holder.add_child(piv)
+	_set_layer_1_recursive(holder, true)
+
+
+static func _ensure_tp_knife_skin(w_rig: Dictionary, skin_id: int) -> void:
+	var clamped := clampi(skin_id, 0, GameState.KNIFE_SKINS.size() - 1)
+	if int(w_rig.get("knife_skin", -1)) == clamped:
+		return
+	w_rig["knife_skin"] = clamped
+	var holder := w_rig.get("knife", null) as Node3D
+	if holder == null:
+		return
+	for ch in holder.get_children():
+		holder.remove_child(ch)
+		ch.queue_free()
+
+	if clamped == 0 and ResourceLoader.exists(TP_M9_GAZE_OBJ):
+		var b_mesh := load(TP_M9_GAZE_OBJ) as Mesh
+		if b_mesh != null:
+			if _cached_tp_m9_gaze_mat == null:
+				_cached_tp_m9_gaze_mat = StandardMaterial3D.new()
+				if ResourceLoader.exists(TP_M9_GAZE_TEX):
+					var gt := load(TP_M9_GAZE_TEX) as Texture2D
+					_cached_tp_m9_gaze_mat.albedo_texture = gt
+					_cached_tp_m9_gaze_mat.emission_enabled = true
+					_cached_tp_m9_gaze_mat.emission_texture = gt
+					_cached_tp_m9_gaze_mat.emission_energy_multiplier = 0.22
+				_cached_tp_m9_gaze_mat.metallic = 0.30
+				_cached_tp_m9_gaze_mat.roughness = 0.28
+			var mi := MeshInstance3D.new()
+			mi.mesh = b_mesh
+			mi.material_override = _cached_tp_m9_gaze_mat
+			mi.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+			mi.scale = Vector3(1.22, 1.22, 1.22)
+			mi.position = Vector3(0.0, 0.0, -0.052)
+			holder.add_child(mi)
+	elif clamped == 1 and ResourceLoader.exists(TP_M9_PBR_FBX):
+		var m9_scn := load(TP_M9_PBR_FBX) as PackedScene
+		if m9_scn != null:
+			if _cached_tp_m9_pbr_mat == null:
+				_cached_tp_m9_pbr_mat = StandardMaterial3D.new()
+				if ResourceLoader.exists(TP_M9_PBR_TEX_DIR + "M9_BaseColor.png"):
+					_cached_tp_m9_pbr_mat.albedo_texture = load(TP_M9_PBR_TEX_DIR + "M9_BaseColor.png") as Texture2D
+				_cached_tp_m9_pbr_mat.albedo_color = Color(1.25, 1.25, 1.25)
+				if ResourceLoader.exists(TP_M9_PBR_TEX_DIR + "M9_Metallic.png"):
+					_cached_tp_m9_pbr_mat.metallic = 0.42
+					_cached_tp_m9_pbr_mat.metallic_texture = load(TP_M9_PBR_TEX_DIR + "M9_Metallic.png") as Texture2D
+				if ResourceLoader.exists(TP_M9_PBR_TEX_DIR + "M9_Roughness.png"):
+					_cached_tp_m9_pbr_mat.roughness = 0.65
+					_cached_tp_m9_pbr_mat.roughness_texture = load(TP_M9_PBR_TEX_DIR + "M9_Roughness.png") as Texture2D
+			var inst := m9_scn.instantiate() as Node3D
+			for m_node in inst.find_children("*", "MeshInstance3D", true, false):
+				(m_node as MeshInstance3D).material_override = _cached_tp_m9_pbr_mat
+			inst.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+			inst.scale = Vector3(1.22, 1.22, 1.22)
+			inst.position = Vector3(0.0, 0.0, -0.042)
+			holder.add_child(inst)
+	elif ResourceLoader.exists(TP_M9_SET_GLB):
+		var set_names: Array[String] = ["M9 Bayonet BLUE_0", "M9 Bayonet GOLD_1", "M9 Bayonet GRADIENT_2", "M9 Bayonet SIMPLE_3"]
+		var target_name: String = set_names[clampi(clamped - 2, 0, set_names.size() - 1)]
+		var glb_scn := load(TP_M9_SET_GLB) as PackedScene
+		if glb_scn != null:
+			var glb_root := glb_scn.instantiate() as Node3D
+			var picked := glb_root.find_child(target_name, true, false) as Node3D
+			if picked != null:
+				var piv := Node3D.new()
+				piv.basis = Basis(Vector3(0.0, -1.0, 0.0), Vector3(0.0, 0.0, 1.0), Vector3(-1.0, 0.0, 0.0)).scaled(Vector3(0.095, 0.095, 0.095))
+				piv.position = Vector3(0.0, 0.010, -0.052)
+				for sub in picked.get_children():
+					if sub is MeshInstance3D:
+						var dup := (sub as MeshInstance3D).duplicate() as MeshInstance3D
+						dup.position = Vector3(0.0, -0.31 if clamped >= 4 else 0.0, 0.0)
+						if dup.mesh != null and dup.mesh.get_surface_count() > 0:
+							var orig_mat := dup.mesh.surface_get_material(0)
+							if orig_mat is StandardMaterial3D:
+								var sm := (orig_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+								var col := sm.albedo_color
+								var luma := col.r * 0.3 + col.g * 0.59 + col.b * 0.11
+								if luma < 0.06:
+									sm.albedo_color = Color(0.14, 0.15, 0.17)
+									sm.metallic = 0.15
+									sm.roughness = 0.58
+								else:
+									sm.metallic = minf(sm.metallic, 0.45)
+									sm.roughness = clampf(sm.roughness, 0.22, 0.38)
+									sm.emission_enabled = true
+									sm.emission = col
+									sm.emission_energy_multiplier = 0.12
+								dup.set_surface_override_material(0, sm)
+						piv.add_child(dup)
+				holder.add_child(piv)
+			glb_root.free()
+
+	_set_layer_1_recursive(holder, true)
+
+
+static func update_third_person_weapon(
+	rig_dict: Dictionary,
+	weapon_id: int,
+	holding_knife: bool,
+	knife_skin_id: int = 0,
+	printstream: bool = false,
+	hide_all: bool = false
+) -> void:
+	var w_rig: Dictionary = rig_dict.get("weapon_rig", {})
+	if w_rig.is_empty():
+		return
+	var usps := w_rig.get("usps", null) as Node3D
+	var deagle := w_rig.get("deagle", null) as Node3D
+	var shotgun := w_rig.get("shotgun", null) as Node3D
+	var knife := w_rig.get("knife", null) as Node3D
+	if usps == null or not is_instance_valid(usps):
+		return
+
+	if hide_all:
+		usps.visible = false
+		if deagle != null: deagle.visible = false
+		if shotgun != null: shotgun.visible = false
+		if knife != null: knife.visible = false
+		return
+
+	if holding_knife:
+		_ensure_tp_knife_skin(w_rig, knife_skin_id)
+		usps.visible = false
+		if deagle != null: deagle.visible = false
+		if shotgun != null: shotgun.visible = false
+		if knife != null: knife.visible = true
+		return
+
+	if knife != null:
+		knife.visible = false
+
+	if weapon_id == GameState.WeaponType.DEAGLE:
+		_ensure_tp_deagle_built(w_rig)
+		usps.visible = false
+		if deagle != null: deagle.visible = true
+		if shotgun != null: shotgun.visible = false
+	elif weapon_id == GameState.WeaponType.SHOTGUN:
+		_ensure_tp_shotgun_built(w_rig)
+		usps.visible = false
+		if deagle != null: deagle.visible = false
+		if shotgun != null: shotgun.visible = true
+	else:
+		usps.visible = true
+		if deagle != null: deagle.visible = false
+		if shotgun != null: shotgun.visible = false
+		var usps_mi := w_rig.get("usps_mesh", null) as MeshInstance3D
+		if usps_mi != null and usps_mi.mesh != null:
+			if printstream:
+				if _cached_tp_usps_ps_mat == null:
+					var orig := usps_mi.mesh.surface_get_material(0)
+					if orig is StandardMaterial3D:
+						_cached_tp_usps_ps_mat = (orig as StandardMaterial3D).duplicate() as StandardMaterial3D
+						_cached_tp_usps_ps_mat.albedo_color = Color(2.4, 2.45, 2.55)
+						_cached_tp_usps_ps_mat.roughness = 0.22
+						_cached_tp_usps_ps_mat.metallic = 0.25
+				usps_mi.set_surface_override_material(0, _cached_tp_usps_ps_mat)
+			else:
+				usps_mi.set_surface_override_material(0, null)

@@ -908,6 +908,7 @@ func _build_locker_page(parent: Control) -> void:
 	_weapon_skin_opt.item_selected.connect(func(idx: int) -> void:
 		GameState.weapon_printstream_skin = (idx == 1)
 		GameState.save_user_settings()
+		_update_3d_squad()
 	)
 
 	# M9 Bayonet knife skin selector (6 real 3D skins!)
@@ -916,8 +917,8 @@ func _build_locker_page(parent: Control) -> void:
 		_knife_skin_opt.add_item(str(ks["name"]), int(ks["id"]))
 	_knife_skin_opt.selected = clampi(GameState.knife_skin_id, 0, GameState.KNIFE_SKINS.size() - 1)
 	_knife_skin_opt.item_selected.connect(func(idx: int) -> void:
-		GameState.knife_skin_id = _knife_skin_opt.get_item_id(idx)
-		GameState.save_user_settings()
+		NetworkManager.set_local_knife_skin(_knife_skin_opt.get_item_id(idx))
+		_update_3d_squad()
 	)
 
 	var back_play_btn := Button.new()

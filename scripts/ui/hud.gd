@@ -401,9 +401,9 @@ func _build_hud() -> void:
 
 	_killfeed_vbox = VBoxContainer.new()
 	_killfeed_vbox.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_killfeed_vbox.position = Vector2(-380, 52)
-	_killfeed_vbox.size = Vector2(360, 180)
-	_killfeed_vbox.add_theme_constant_override("separation", 4)
+	_killfeed_vbox.position = Vector2(-436, 52)
+	_killfeed_vbox.size = Vector2(420, 220)
+	_killfeed_vbox.add_theme_constant_override("separation", 5)
 	_killfeed_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_killfeed_vbox)
 
@@ -469,8 +469,8 @@ func _build_hud() -> void:
 	# 7. Bottom Right: Ability Cooldown Pill + Ammo / Role Status
 	_ab_panel = UiTheme.make_hud_box(UiTheme.COL_CYAN, 2)
 	_ab_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_ab_panel.position = Vector2(-280, -148)
-	_ab_panel.custom_minimum_size = Vector2(260, 52)
+	_ab_panel.position = Vector2(-296, -148)
+	_ab_panel.custom_minimum_size = Vector2(276, 52)
 	add_child(_ab_panel)
 
 	var ab_vbox := VBoxContainer.new()
@@ -686,18 +686,18 @@ func _build_hud() -> void:
 
 	_br_panel = UiTheme.make_hud_box(Color(0.20, 0.30, 0.42, 0.85), 2)
 	_br_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_br_panel.position = Vector2(-280, -88)
-	_br_panel.custom_minimum_size = Vector2(260, 68)
+	_br_panel.position = Vector2(-296, -88)
+	_br_panel.custom_minimum_size = Vector2(276, 68)
 	add_child(_br_panel)
 
 	var br_v := VBoxContainer.new()
-	br_v.add_theme_constant_override("separation", 0)
+	br_v.add_theme_constant_override("separation", 1)
 	_br_panel.add_child(br_v)
 
 	_weapon_tag_lbl = Label.new()
-	_weapon_tag_lbl.text = "USP-S  ·  [1/2] [F] [Z] [T] [V]"
+	_weapon_tag_lbl.text = "USP-S"
 	_weapon_tag_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_weapon_tag_lbl.add_theme_font_size_override("font_size", 10)
+	_weapon_tag_lbl.add_theme_font_size_override("font_size", 11)
 	_weapon_tag_lbl.add_theme_color_override("font_color", UiTheme.COL_TEXT_SUB)
 	br_v.add_child(_weapon_tag_lbl)
 
@@ -705,7 +705,7 @@ func _build_hud() -> void:
 	_ammo_lbl.text = "12 / ∞"
 	_ammo_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_ammo_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_ammo_lbl.add_theme_font_size_override("font_size", 24)
+	_ammo_lbl.add_theme_font_size_override("font_size", 23)
 	br_v.add_child(_ammo_lbl)
 
 	# 7b. Voice Chat Speaking Pill (Left Side)
@@ -1358,6 +1358,9 @@ func update_player_state(data: Dictionary) -> void:
 		var ammo_k := ("FRZ" if is_frozen else ("POT" if m == GameState.GameMode.HOT_POTATO else ("TAGM" if is_tag else "MEL"))) + e_fl
 		if ammo_k != _last_ammo_key:
 			_last_ammo_key = ammo_k
+			if _weapon_tag_lbl != null:
+				_weapon_tag_lbl.text = "EL ENTE"
+				_weapon_tag_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.22))
 			if is_frozen:
 				_ammo_lbl.text = "CONGELADO"
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_CRIMSON.lightened(0.15))
@@ -1365,7 +1368,7 @@ func update_player_state(data: Dictionary) -> void:
 				_ammo_lbl.text = "¡PASA LA PATATA!"
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
 			elif GameState.is_blackout_mode(m):
-				_ammo_lbl.text = "VISIÓN · %s" % ("🔦 ON" if flash_on else "🔦 OFF")
+				_ammo_lbl.text = "VISIÓN · %s" % ("ON" if flash_on else "OFF")
 				_ammo_lbl.add_theme_color_override("font_color", Color(1.0, 0.55, 0.58) if flash_on else UiTheme.COL_TEXT_SUB)
 			else:
 				_ammo_lbl.text = "¡PILLAR!" if is_tag else "CUERPO A CUERPO"
@@ -1389,28 +1392,29 @@ func update_player_state(data: Dictionary) -> void:
 		var hold_knife := bool(data.get("holding_knife", false))
 		var w_name := str(data.get("weapon_name", "USP-S"))
 		var fl_tag := ("_F1" if flash_on else "_F0") if GameState.is_blackout_mode(m) else ""
-		var ammo_k := (("TAG_RUN_%d" % m) + fl_tag) if is_tag else (("KNIFE" if hold_knife else ("REL" if is_rel else ("%s_%d" % [w_name, ammo_val]))) + fl_tag)
+		var ammo_k := (("TAG_RUN_%d_%s" % [m, w_name]) + fl_tag) if is_tag else (("KNIFE_%s" % w_name if hold_knife else ("REL_%s" % w_name if is_rel else ("%s_%d" % [w_name, ammo_val]))) + fl_tag)
 		if ammo_k != _last_ammo_key:
 			_last_ammo_key = ammo_k
 			if _weapon_tag_lbl != null:
-				_weapon_tag_lbl.text = ("%s  ·  [1/2] [F] [Z] [T] [V]" % w_name.to_upper()) if not is_tag else "[Z] Ping · [T] Chat · [V] Voz"
+				_weapon_tag_lbl.text = w_name.to_upper()
+				_weapon_tag_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER.lightened(0.18) if hold_knife else UiTheme.COL_TEXT_SUB)
 			if m == GameState.GameMode.HOT_POTATO:
 				_ammo_lbl.text = "HUYE DE LA PATATA"
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
 			elif m == GameState.GameMode.BLACKOUT_TAG:
-				_ammo_lbl.text = "APAGÓN · %s" % ("🔦 ON" if flash_on else "🔦 OFF")
+				_ammo_lbl.text = "LINTERNA · %s" % ("ON" if flash_on else "OFF")
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN if flash_on else UiTheme.COL_TEXT_SUB)
 			elif is_tag:
-				_ammo_lbl.text = "PILLA-PILLA · HUYE"
+				_ammo_lbl.text = "CORREDOR · +10%"
 				_ammo_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78))
 			elif hold_knife:
-				_ammo_lbl.text = "🔪 CUCHILLO (+10%)"
+				_ammo_lbl.text = "CUCHILLO · +10%"
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
 			elif is_rel:
 				_ammo_lbl.text = "RECARGANDO..."
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
 			elif m == GameState.GameMode.BLACKOUT:
-				_ammo_lbl.text = "%d / ∞  ·  %s" % [ammo_val, "🔦 ON" if flash_on else "🔦 OFF"]
+				_ammo_lbl.text = "%d / ∞  ·  %s" % [ammo_val, "ON" if flash_on else "OFF"]
 				_ammo_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN if flash_on else UiTheme.COL_TEXT_SUB)
 			elif m == GameState.GameMode.ONE_BULLET:
 				_ammo_lbl.text = "★ %d / ∞" % ammo_val
@@ -1621,6 +1625,10 @@ func reset_hud_overlays() -> void:
 		_mvp_backdrop.visible = false
 	if _voice_pill != null:
 		_voice_pill.visible = false
+	if _killfeed_vbox != null:
+		for kf_ch in _killfeed_vbox.get_children():
+			_killfeed_vbox.remove_child(kf_ch)
+			kf_ch.queue_free()
 	close_chat(false)
 	_banner_timer = 0.0
 	_last_round_num = -1
@@ -1675,23 +1683,149 @@ func show_banner(title: String, subtitle: String, color: Color) -> void:
 	_banner_timer = 3.5
 
 
-func push_killfeed(text: String, color: Color) -> void:
-	var lbl := Label.new()
-	lbl.text = text
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	lbl.add_theme_font_size_override("font_size", 14)
-	lbl.add_theme_color_override("font_color", color)
-	lbl.add_theme_constant_override("outline_size", 4)
-	_killfeed_vbox.add_child(lbl)
+func _append_killfeed_row(card: Control) -> void:
+	var row_wrap := HBoxContainer.new()
+	row_wrap.alignment = BoxContainer.ALIGNMENT_END
+	row_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row_wrap.add_child(card)
+	row_wrap.modulate.a = 0.0
+	_killfeed_vbox.add_child(row_wrap)
 	# IMPORTANT: remove_child() immediately decrements get_child_count() so this loop NEVER hangs!
-	while _killfeed_vbox.get_child_count() > 4:
+	while _killfeed_vbox.get_child_count() > 5:
 		var oldest := _killfeed_vbox.get_child(0)
 		_killfeed_vbox.remove_child(oldest)
 		oldest.queue_free()
-	var tw := lbl.create_tween()
+	var tw := row_wrap.create_tween()
+	tw.tween_property(row_wrap, "modulate:a", 1.0, 0.12)
 	tw.tween_interval(5.0)
-	tw.tween_property(lbl, "modulate:a", 0.0, 0.6)
-	tw.tween_callback(lbl.queue_free)
+	tw.tween_property(row_wrap, "modulate:a", 0.0, 0.55)
+	tw.tween_callback(row_wrap.queue_free)
+
+
+func push_structured_killfeed(
+	killer_name: String,
+	killer_role: int,
+	victim_name: String,
+	victim_role: int,
+	weapon_label: String,
+	is_headshot: bool,
+	is_melee: bool,
+	local_involvement: int = 0
+) -> void:
+	var border_col := Color(0.22, 0.28, 0.38, 0.72)
+	var bg_col := Color(0.036, 0.044, 0.066, 0.84)
+	if local_involvement == 1:
+		border_col = UiTheme.COL_AMBER
+		bg_col = Color(0.08, 0.068, 0.042, 0.88)
+	elif local_involvement == 2:
+		border_col = UiTheme.COL_CRIMSON
+		bg_col = Color(0.095, 0.038, 0.048, 0.88)
+
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg_col
+	sb.border_color = border_col
+	sb.border_width_left = 3 if local_involvement != 0 else 1
+	sb.border_width_top = 1
+	sb.border_width_right = 1
+	sb.border_width_bottom = 1
+	sb.set_corner_radius_all(5)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+
+	var card := PanelContainer.new()
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_theme_stylebox_override("panel", sb)
+
+	var hb := HBoxContainer.new()
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_theme_constant_override("separation", 7)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(hb)
+
+	var k_lbl := Label.new()
+	k_lbl.text = killer_name
+	k_lbl.add_theme_font_size_override("font_size", 13)
+	var k_col := Color(1.0, 0.42, 0.46) if killer_role == GameState.Role.ENTITY else (Color(1.0, 0.90, 0.56) if local_involvement == 1 else Color(0.54, 0.90, 1.0))
+	k_lbl.add_theme_color_override("font_color", k_col)
+	hb.add_child(k_lbl)
+
+	var w_pill := PanelContainer.new()
+	w_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var w_sb := StyleBoxFlat.new()
+	w_sb.bg_color = Color(0.18, 0.055, 0.072, 0.92) if is_melee else Color(0.10, 0.13, 0.19, 0.92)
+	w_sb.border_color = Color(0.65, 0.18, 0.24, 0.75) if is_melee else Color(0.28, 0.36, 0.48, 0.65)
+	w_sb.set_border_width_all(1)
+	w_sb.set_corner_radius_all(3)
+	w_sb.content_margin_left = 6
+	w_sb.content_margin_right = 6
+	w_sb.content_margin_top = 1
+	w_sb.content_margin_bottom = 1
+	w_pill.add_theme_stylebox_override("panel", w_sb)
+	var w_lbl := Label.new()
+	w_lbl.text = weapon_label.to_upper()
+	w_lbl.add_theme_font_size_override("font_size", 10)
+	w_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.74) if is_melee else Color(0.84, 0.90, 0.96))
+	w_pill.add_child(w_lbl)
+	hb.add_child(w_pill)
+
+	if is_headshot:
+		var hs_pill := PanelContainer.new()
+		hs_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var hs_sb := StyleBoxFlat.new()
+		hs_sb.bg_color = Color(0.22, 0.15, 0.04, 0.94)
+		hs_sb.border_color = UiTheme.COL_AMBER
+		hs_sb.set_border_width_all(1)
+		hs_sb.set_corner_radius_all(3)
+		hs_sb.content_margin_left = 5
+		hs_sb.content_margin_right = 5
+		hs_sb.content_margin_top = 1
+		hs_sb.content_margin_bottom = 1
+		hs_pill.add_theme_stylebox_override("panel", hs_sb)
+		var hs_lbl := Label.new()
+		hs_lbl.text = "⌖ HS"
+		hs_lbl.add_theme_font_size_override("font_size", 10)
+		hs_lbl.add_theme_color_override("font_color", UiTheme.COL_AMBER)
+		hs_pill.add_child(hs_lbl)
+		hb.add_child(hs_pill)
+
+	var v_lbl := Label.new()
+	v_lbl.text = victim_name
+	v_lbl.add_theme_font_size_override("font_size", 13)
+	var v_col := Color(1.0, 0.42, 0.46) if victim_role == GameState.Role.ENTITY else (Color(1.0, 0.62, 0.64) if local_involvement == 2 else Color(0.88, 0.92, 0.97))
+	v_lbl.add_theme_color_override("font_color", v_col)
+	hb.add_child(v_lbl)
+
+	_append_killfeed_row(card)
+
+
+func push_killfeed(text: String, color: Color) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.036, 0.044, 0.066, 0.80)
+	sb.border_color = Color(color.r, color.g, color.b, 0.72)
+	sb.border_width_left = 2
+	sb.border_width_top = 1
+	sb.border_width_right = 1
+	sb.border_width_bottom = 1
+	sb.set_corner_radius_all(5)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+
+	var card := PanelContainer.new()
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_theme_stylebox_override("panel", sb)
+
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl.add_theme_font_size_override("font_size", 12)
+	lbl.add_theme_color_override("font_color", color.lightened(0.08))
+	card.add_child(lbl)
+
+	_append_killfeed_row(card)
 
 
 func show_hit_feedback(hit_type: String, damage: int = 0, hit_world_pos: Vector3 = Vector3.ZERO) -> void:

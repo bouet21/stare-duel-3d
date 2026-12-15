@@ -3,6 +3,7 @@ extends Node3D
 
 signal hud_message(title: String, subtitle: String, color: Color)
 signal killfeed_event(text: String, color: Color)
+signal structured_killfeed_event(killer_name: String, killer_role: int, victim_name: String, victim_role: int, weapon_label: String, is_headshot: bool, is_melee: bool, local_involvement: int)
 signal hit_feedback(hit_type: String, damage: int, hit_world_pos: Vector3)
 signal local_player_killed(killer_name: String, killer_role: int, weapon_label: String, is_headshot: bool, is_melee: bool)
 signal match_state_changed
@@ -35,6 +36,7 @@ var _tag_freeze_timer: float = 0.0
 var _tag_freeze_cd: float = 0.0
 var _survive_stat_accum: float = 0.0
 var _ping_cooldowns: Dictionary = {}       # peer_id -> float msec
+var _last_world_shot_ms: Dictionary = {}   # shooter_id -> int msec (debounces multi-pellet shotgun SFX)
 var _last_shooter_killed_by_shooter: bool = false
 var _last_killer_peer_id: int = 0
 var _phase_timer_sync_accum: float = 0.0
@@ -164,6 +166,7 @@ func _host_sync_ai_bots() -> void:
 			"shooter_skin": (i + 1) % CharacterCatalog.SHOOTER_SKINS.size(),
 			"entity_skin": (i + 2) % CharacterCatalog.ENTITY_SKINS.size(),
 			"glove_skin": (i + 1) % CharacterCatalog.GLOVE_SKINS.size(),
+			"knife_skin": i % GameState.KNIFE_SKINS.size(),
 			"is_bot": true,
 		}
 	if wanted > 0:
@@ -656,6 +659,7 @@ func _rpc_begin_round(
 	GameState.blackout_xray_on = true
 	_blackout_pulse_accum = 0.0
 	_hazard_zones.clear()
+	_last_world_shot_ms.clear()
 	_build_mode_props_for_round()
 	if NetworkManager.is_host() and (GameState.game_mode == GameState.GameMode.COOP_BEACONS or GameState.game_mode == GameState.GameMode.CURSED_HILL):
 		_host_sync_mode_props_after_physics()
@@ -846,7 +850,7 @@ func _host_check_entity_observation(delta: float) -> void:
 			var want_slow := observed and not ability_immune
 			if want_slow != cur_slowed:
 				_entity_gaze_slow_map[eid] = want_slow
-				_rpc_set_entity_gaze_slowed.rpc(eid, want_slow)
+				_rpc_set_entity_gaze_slowed.rpc(eid, want_slow, observer_pid if want_slow else 0)
 				if want_slow and observer_pid != 0:
 					NetworkManager.record_stat_add(observer_pid, "freezes", 1)
 		elif gaze_mode == GameState.EntityGazeMode.HARD_FREEZE_2S:
@@ -876,7 +880,7 @@ func _host_check_entity_observation(delta: float) -> void:
 			best_hud_cd = maxf(best_hud_cd, t_cd)
 			if want_frozen != cur_frozen:
 				_entity_frozen_map[eid] = want_frozen
-				_rpc_set_entity_frozen.rpc(eid, want_frozen)
+				_rpc_set_entity_frozen.rpc(eid, want_frozen, observer_pid if want_frozen else 0)
 				if want_frozen and observer_pid != 0:
 					NetworkManager.record_stat_add(observer_pid, "freezes", 1)
 				_rpc_sync_timer.rpc(GameState.phase_timer, GameState.is_last_shooter_alert, best_hud_frz, best_hud_cd, GameState.blackout_xray_on)
@@ -887,7 +891,7 @@ func _host_check_entity_observation(delta: float) -> void:
 			var want_frozen := observed and not ability_immune
 			if want_frozen != cur_frozen:
 				_entity_frozen_map[eid] = want_frozen
-				_rpc_set_entity_frozen.rpc(eid, want_frozen)
+				_rpc_set_entity_frozen.rpc(eid, want_frozen, observer_pid if want_frozen else 0)
 				if want_frozen and observer_pid != 0:
 					NetworkManager.record_stat_add(observer_pid, "freezes", 1)
 
@@ -900,19 +904,31 @@ func _host_check_entity_observation(delta: float) -> void:
 
 
 @rpc("authority", "call_local", "reliable")
-func _rpc_set_entity_frozen(entity_pid: int, frozen: bool) -> void:
+func _rpc_set_entity_frozen(entity_pid: int, frozen: bool, observer_pid: int = 0) -> void:
 	if not spawned_players.has(entity_pid):
 		return
 	var entity := spawned_players[entity_pid] as PlayerController
 	entity.set_frozen_state(frozen)
+	if frozen and observer_pid != 0:
+		var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
+		if observer_pid == local_id:
+			var lp := get_local_player()
+			if lp != null and lp.is_alive and lp.role == GameState.Role.SHOOTER:
+				lp.play_hit_sfx("gaze_freeze_chime", -9.5)
 
 
 @rpc("authority", "call_local", "reliable")
-func _rpc_set_entity_gaze_slowed(entity_pid: int, slowed: bool) -> void:
+func _rpc_set_entity_gaze_slowed(entity_pid: int, slowed: bool, observer_pid: int = 0) -> void:
 	if not spawned_players.has(entity_pid):
 		return
 	var entity := spawned_players[entity_pid] as PlayerController
 	entity.set_gaze_slowed_state(slowed)
+	if slowed and observer_pid != 0:
+		var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
+		if observer_pid == local_id:
+			var lp := get_local_player()
+			if lp != null and lp.is_alive and lp.role == GameState.Role.SHOOTER:
+				lp.play_hit_sfx("gaze_freeze_chime", -11.5)
 
 
 @rpc("authority", "call_local", "unreliable")
@@ -1069,7 +1085,17 @@ func _host_apply_bullet_hit(
 			var lp := get_local_player()
 			if lp != null:
 				lp.play_kill_sfx()
-			killfeed_event.emit("🎯 Bot eliminado (%s · %d daño) — reaparece en 2s" % [("HEADSHOT" if is_headshot else "CUERPO"), dmg], Color(1.0, 0.85, 0.25))
+			var shooter_name := shooter.display_name
+			structured_killfeed_event.emit(
+				shooter_name,
+				GameState.Role.SHOOTER,
+				victim.display_name,
+				GameState.Role.SHOOTER,
+				_get_short_weapon_badge(false),
+				is_headshot,
+				false,
+				1
+			)
 			_respawn_practice_dummy_later(victim.peer_id)
 		else:
 			_host_handle_player_death(victim.peer_id, shooter.peer_id, is_headshot, false)
@@ -1381,7 +1407,16 @@ func _host_resolve_entity_melee(entity_id: int, origin: Vector3, look_dir: Vecto
 			var lp := get_local_player()
 			if lp != null:
 				lp.play_kill_sfx()
-			killfeed_event.emit("☠ Bot eliminado [CUERPO A CUERPO] — reaparece en 2s", Color(1.0, 0.25, 0.3))
+			structured_killfeed_event.emit(
+				entity.display_name,
+				GameState.Role.ENTITY,
+				best_victim.display_name,
+				GameState.Role.SHOOTER,
+				_get_short_weapon_badge(true),
+				false,
+				true,
+				1
+			)
 			hit_feedback.emit("melee", 999, vpos)
 			_respawn_practice_dummy_later(best_victim.peer_id)
 		elif GameState.game_mode == GameState.GameMode.HOT_POTATO:
@@ -1514,9 +1549,12 @@ func _rpc_shot_vfx(shooter_id: int, muzzle_pos: Vector3, end_pos: Vector3, hit_n
 
 	var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
 	if shooter_id != local_id and spawned_players.has(shooter_id):
-		var shooter := spawned_players[shooter_id] as PlayerController
-		var wsfx := str(GameState.get_weapon_def().get("sfx", "pistol"))
-		shooter.play_world_sfx("pistol_distant" if wsfx == "pistol" else wsfx, -4.0)
+		var now_shot_ms := Time.get_ticks_msec()
+		if now_shot_ms - int(_last_world_shot_ms.get(shooter_id, 0)) >= 75:
+			_last_world_shot_ms[shooter_id] = now_shot_ms
+			var shooter := spawned_players[shooter_id] as PlayerController
+			var wsfx := str(GameState.get_weapon_def().get("sfx", "pistol"))
+			shooter.play_world_sfx("pistol_distant" if wsfx == "pistol" else wsfx, -4.0)
 
 	if shooter_id == local_id and hit_kind != "wall" and hit_kind != "sky":
 		var local_p := get_local_player()
@@ -1552,6 +1590,20 @@ func _host_handle_player_death(victim_id: int, killer_id: int, is_headshot: bool
 	_host_evaluate_round_outcome()
 
 
+func _get_short_weapon_badge(is_melee: bool) -> String:
+	if is_melee:
+		return "PILLADO" if GameState.is_tag_rules_mode() else "ENTE"
+	if GameState.game_mode == GameState.GameMode.ONE_BULLET:
+		return "UNA BALA"
+	match GameState.selected_weapon:
+		GameState.WeaponType.DEAGLE:
+			return "DEAGLE"
+		GameState.WeaponType.SHOTGUN:
+			return "ESCOPETA"
+		_:
+			return "USP-S"
+
+
 @rpc("authority", "call_local", "reliable")
 func _rpc_on_player_killed(victim_id: int, killer_id: int, is_headshot: bool, is_melee: bool) -> void:
 	var victim_pos := Vector3.ZERO
@@ -1564,6 +1616,7 @@ func _rpc_on_player_killed(victim_id: int, killer_id: int, is_headshot: bool, is
 	var killer_name: String = str(NetworkManager.players.get(killer_id, {}).get("name", "???"))
 	var killer_role: int = int(NetworkManager.players.get(killer_id, {}).get("role", GameState.Role.ENTITY if is_melee else GameState.Role.SHOOTER))
 	var victim_name: String = str(NetworkManager.players.get(victim_id, {}).get("name", "???"))
+	var victim_role: int = int(NetworkManager.players.get(victim_id, {}).get("role", GameState.Role.SHOOTER))
 	var local_id := multiplayer.get_unique_id() if multiplayer.has_multiplayer_peer() else -1
 
 	if killer_id == local_id:
@@ -1579,15 +1632,19 @@ func _rpc_on_player_killed(victim_id: int, killer_id: int, is_headshot: bool, is
 		var wep_lbl := "CUERPO A CUERPO" if is_melee else ("UNA BALA" if GameState.game_mode == GameState.GameMode.ONE_BULLET else str(GameState.get_weapon_def()["name"]).to_upper())
 		local_player_killed.emit(killer_name, killer_role, wep_lbl, is_headshot, is_melee)
 
-	if is_melee:
-		var verb := "PILLÓ A" if GameState.is_tag_rules_mode() else "[CUERPO A CUERPO]"
-		killfeed_event.emit("☠ %s %s %s" % [killer_name, verb, victim_name], Color(1.0, 0.25, 0.3))
-		if killer_id == local_id:
-			hit_feedback.emit("melee", 999, victim_pos)
-	elif is_headshot:
-		killfeed_event.emit("🎯 %s [HEADSHOT] %s" % [killer_name, victim_name], Color(1.0, 0.85, 0.25))
-	else:
-		killfeed_event.emit("🔫 %s eliminó a %s" % [killer_name, victim_name], Color(0.75, 0.9, 1.0))
+	var local_inv := 1 if (killer_id == local_id) else (2 if (victim_id == local_id) else 0)
+	structured_killfeed_event.emit(
+		killer_name,
+		killer_role,
+		victim_name,
+		victim_role,
+		_get_short_weapon_badge(is_melee),
+		is_headshot,
+		is_melee,
+		local_inv
+	)
+	if is_melee and killer_id == local_id:
+		hit_feedback.emit("melee", 999, victim_pos)
 
 
 func _host_evaluate_round_outcome() -> void:

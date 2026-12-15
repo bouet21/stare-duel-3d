@@ -71,6 +71,8 @@ var role: int = GameState.Role.SHOOTER
 var shooter_skin_id: int = 0
 var entity_skin_id: int = 0
 var glove_skin_id: int = 0
+var knife_skin_id: int = 0
+var _equipped_weapon_id: int = 0
 var health: int = MAX_HEALTH
 var is_alive: bool = true
 var is_downed: bool = false
@@ -109,6 +111,9 @@ var _downed_ring: MeshInstance3D = null
 # Local-only combat/movement state
 var ammo: int = PISTOL_MAG_SIZE
 var is_reloading: bool = false
+var _is_shotgun_reloading: bool = false
+var _sg_reload_sfx_stage: int = 0
+var _sg_pump_sfx_timer: float = 0.0
 var _reload_timer: float = 0.0
 var _fire_cooldown: float = 0.0
 var _recoil_bloom: float = 0.0
@@ -294,6 +299,15 @@ func _setup_local_horror_lights() -> void:
 	vm_rim.light_cull_mask = 4
 	camera.add_child(vm_rim)
 
+	var vm_bounce := OmniLight3D.new()
+	vm_bounce.name = "ViewmodelBounceLight"
+	vm_bounce.position = Vector3(-0.08, -0.06, 0.04)
+	vm_bounce.light_color = Color(0.92, 0.95, 1.0)
+	vm_bounce.light_energy = 1.65
+	vm_bounce.omni_range = 3.2
+	vm_bounce.light_cull_mask = 4
+	camera.add_child(vm_bounce)
+
 
 func _setup_xray_materials() -> void:
 	var xray_mat := StandardMaterial3D.new()
@@ -321,6 +335,14 @@ func configure_for_round(
 	shooter_skin_id = p_shooter_skin
 	entity_skin_id = p_entity_skin
 	glove_skin_id = p_glove_skin
+	var net_info: Dictionary = NetworkManager.players.get(peer_id, {})
+	if net_info.has("knife_skin"):
+		knife_skin_id = int(net_info["knife_skin"])
+	elif _is_local_authority():
+		knife_skin_id = GameState.knife_skin_id
+	else:
+		knife_skin_id = posmod(peer_id, GameState.KNIFE_SKINS.size())
+	_equipped_weapon_id = GameState.selected_weapon
 	name_label.text = display_name
 	health = MAX_HEALTH
 	is_alive = true
@@ -353,6 +375,9 @@ func configure_for_round(
 	_unfreeze_friction_grace = 0.0
 	ammo = get_pistol_mag_size()
 	is_reloading = false
+	_is_shotgun_reloading = false
+	_sg_reload_sfx_stage = 0
+	_sg_pump_sfx_timer = 0.0
 	_reload_timer = 0.0
 	_fire_cooldown = 0.0
 	_recoil_bloom = 0.0
@@ -422,6 +447,7 @@ func apply_role_appearance() -> void:
 			entity_skin_id,
 			glove_skin_id
 		)
+		_sync_third_person_weapon()
 	elif not _rig_pivots.is_empty():
 		for child in character_rig_root.get_children():
 			character_rig_root.remove_child(child)
@@ -432,7 +458,7 @@ func apply_role_appearance() -> void:
 	var glove_skin := CharacterCatalog.get_glove_skin(glove_skin_id)
 	if _is_local_authority() and pistol_viewmodel != null:
 		pistol_viewmodel.apply_operative_and_glove_style(shooter_skin["sleeve_color"], glove_skin)
-		pistol_viewmodel.set_weapon_mode(GameState.selected_weapon, holding_knife)
+		pistol_viewmodel.set_weapon_mode(_equipped_weapon_id, holding_knife, false)
 
 	# Big Heads mutator: scale head hitbox & visual head cleanly!
 	var hcol := head_hitbox.get_node_or_null("HeadCollision") as CollisionShape3D
@@ -597,6 +623,9 @@ func _update_downed_ring_visual() -> void:
 func set_downed_state(downed: bool) -> void:
 	is_downed = downed
 	is_reloading = false
+	_is_shotgun_reloading = false
+	_sg_reload_sfx_stage = 0
+	_sg_pump_sfx_timer = 0.0
 	velocity = Vector3.ZERO
 	_apply_crouch_geometry(downed)
 	if not downed:
@@ -614,6 +643,9 @@ func swap_role_live(new_role: int, stun_seconds: float = 0.0) -> void:
 	is_gaze_slowed = false
 	is_downed = false
 	is_reloading = false
+	_is_shotgun_reloading = false
+	_sg_reload_sfx_stage = 0
+	_sg_pump_sfx_timer = 0.0
 	_reload_timer = 0.0
 	_ability_cooldown = 0.0
 	_fire_cooldown = 0.35
@@ -627,6 +659,56 @@ func swap_role_live(new_role: int, stun_seconds: float = 0.0) -> void:
 		_speed_boost_mult = 1.25
 		_speed_boost_timer = 1.8
 	apply_role_appearance()
+
+
+func _sync_third_person_weapon() -> void:
+	if _is_local_authority() or _rig_pivots.is_empty():
+		return
+	var hide_wep: bool = (role != GameState.Role.SHOOTER) or is_downed or not is_alive
+	CharacterCatalog.update_third_person_weapon(
+		_rig_pivots,
+		_equipped_weapon_id,
+		holding_knife,
+		knife_skin_id,
+		GameState.weapon_printstream_skin,
+		hide_wep
+	)
+
+
+func _broadcast_equipped_weapon() -> void:
+	if not _is_local_authority():
+		return
+	if multiplayer.multiplayer_peer == null or NetworkManager.players.size() <= 1:
+		return
+	if NetworkManager.is_host():
+		_rpc_host_relay_weapon.rpc(_equipped_weapon_id, holding_knife, GameState.knife_skin_id)
+	else:
+		_rpc_client_sync_weapon.rpc_id(1, _equipped_weapon_id, holding_knife, GameState.knife_skin_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_client_sync_weapon(w_id: int, is_knife: bool, k_skin: int) -> void:
+	if not NetworkManager.is_host():
+		return
+	if multiplayer.get_remote_sender_id() != peer_id:
+		return
+	_equipped_weapon_id = clampi(w_id, 0, GameState.WEAPON_DEFS.size() - 1)
+	holding_knife = is_knife
+	knife_skin_id = clampi(k_skin, 0, GameState.KNIFE_SKINS.size() - 1)
+	_sync_third_person_weapon()
+	for other_pid in multiplayer.get_peers():
+		if other_pid != peer_id:
+			_rpc_host_relay_weapon.rpc_id(other_pid, _equipped_weapon_id, holding_knife, knife_skin_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_host_relay_weapon(w_id: int, is_knife: bool, k_skin: int) -> void:
+	if multiplayer.get_remote_sender_id() != 1 or _is_local_authority():
+		return
+	_equipped_weapon_id = clampi(w_id, 0, GameState.WEAPON_DEFS.size() - 1)
+	holding_knife = is_knife
+	knife_skin_id = clampi(k_skin, 0, GameState.KNIFE_SKINS.size() - 1)
+	_sync_third_person_weapon()
 
 
 func _set_local_flashlight(on: bool) -> void:
@@ -715,6 +797,10 @@ func set_dead_state() -> void:
 	is_alive = false
 	is_downed = false
 	is_frozen = false
+	is_reloading = false
+	_is_shotgun_reloading = false
+	_sg_reload_sfx_stage = 0
+	_sg_pump_sfx_timer = 0.0
 	_slow_timer = 0.0
 	_cloak_timer = 0.0
 	_low_grav_timer = 0.0
@@ -1393,6 +1479,14 @@ func _tick_ai_bot(delta: float) -> void:
 	if bot_spd_u > 260:
 		NetworkManager.report_peer_max_bhop(peer_id, bot_spd_u)
 
+	if role == GameState.Role.SHOOTER:
+		var want_bot_knife := GameState.is_no_shoot_mode() or fleeing_entity
+		if want_bot_knife != holding_knife:
+			holding_knife = want_bot_knife
+			_sync_third_person_weapon()
+			if multiplayer.multiplayer_peer != null and not multiplayer.get_peers().is_empty():
+				_rpc_host_relay_weapon.rpc(_equipped_weapon_id, holding_knife, knife_skin_id)
+
 	var look_v := look_target - (global_position + Vector3(0.0, STAND_EYE_Y, 0.0))
 	var horiz_d := Vector2(look_v.x, look_v.z).length()
 	if horiz_d > 0.05:
@@ -1607,17 +1701,37 @@ func _update_timers(delta: float) -> void:
 			_pos_history.remove_at(0)
 	if _recoil_bloom > 0.0:
 		_recoil_bloom = maxf(0.0, _recoil_bloom - delta * 0.14)
+	if _sg_pump_sfx_timer > 0.0:
+		_sg_pump_sfx_timer -= delta
+		if _sg_pump_sfx_timer <= 0.0 and is_alive and not holding_knife:
+			play_local_sfx("shotgun_pump", -3.0)
 
 	if is_reloading:
 		_reload_timer -= delta
 		var r_dur := get_pistol_reload_time()
 		var prog := 1.0 - clampf(_reload_timer / maxf(r_dur, 0.1), 0.0, 1.0)
 		pistol_viewmodel.set_reloading(true, prog)
+		if _is_shotgun_reloading:
+			if _sg_reload_sfx_stage == 0 and prog >= 0.18:
+				_sg_reload_sfx_stage = 1
+				play_local_sfx("shotgun_shell", -2.5)
+			elif _sg_reload_sfx_stage == 1 and prog >= 0.44:
+				_sg_reload_sfx_stage = 2
+				play_local_sfx("shotgun_shell", -2.5)
+			elif _sg_reload_sfx_stage == 2 and prog >= 0.68:
+				_sg_reload_sfx_stage = 3
+				play_local_sfx("shotgun_shell", -2.5)
+			elif _sg_reload_sfx_stage == 3 and prog >= 0.82:
+				_sg_reload_sfx_stage = 4
+				play_local_sfx("shotgun_pump", -2.2)
 		if _reload_timer <= 0.0:
+			var was_sg := _is_shotgun_reloading
 			is_reloading = false
+			_is_shotgun_reloading = false
+			_sg_reload_sfx_stage = 0
 			ammo = get_pistol_mag_size()
 			pistol_viewmodel.set_reloading(false, 0.0)
-			if not SfxSynth.has_custom_reload():
+			if not was_sg and not SfxSynth.has_custom_reload():
 				play_local_sfx("reload_finish", -4.0)
 	else:
 		pistol_viewmodel.set_reloading(false, 0.0)
@@ -1928,15 +2042,23 @@ func _process_combat_input() -> void:
 		if Input.is_action_just_pressed(&"weapon_primary") and not GameState.is_no_shoot_mode() and holding_knife:
 			holding_knife = false
 			is_reloading = false
+			_is_shotgun_reloading = false
+			_sg_reload_sfx_stage = 0
+			_equipped_weapon_id = GameState.selected_weapon
 			if pistol_viewmodel != null:
-				pistol_viewmodel.set_weapon_mode(GameState.selected_weapon, false)
-			play_local_sfx("walljump", -8.0)
+				pistol_viewmodel.set_weapon_mode(_equipped_weapon_id, false, true)
+			play_local_sfx("shotgun_pump" if _equipped_weapon_id == GameState.WeaponType.SHOTGUN else "knife_draw", -6.5)
+			_broadcast_equipped_weapon()
 		elif Input.is_action_just_pressed(&"weapon_knife") and not holding_knife:
 			holding_knife = true
 			is_reloading = false
+			_is_shotgun_reloading = false
+			_sg_reload_sfx_stage = 0
+			_sg_pump_sfx_timer = 0.0
 			if pistol_viewmodel != null:
-				pistol_viewmodel.set_weapon_mode(GameState.selected_weapon, true)
+				pistol_viewmodel.set_weapon_mode(_equipped_weapon_id, true, true)
 			play_local_sfx("knife_draw", -4.0)
+			_broadcast_equipped_weapon()
 
 		if Input.is_action_just_pressed(&"inspect_weapon") and pistol_viewmodel != null:
 			pistol_viewmodel.trigger_inspect()
@@ -2258,11 +2380,15 @@ func _update_cloak_visibility(cloaked: bool) -> void:
 
 func _start_reload() -> void:
 	is_reloading = true
+	_is_shotgun_reloading = (GameState.selected_weapon == GameState.WeaponType.SHOTGUN)
+	_sg_reload_sfx_stage = 0
+	_sg_pump_sfx_timer = 0.0
 	var is_empty := (ammo <= 0)
 	var base_t := get_pistol_reload_time()
 	_reload_timer = base_t if (not is_empty or GameState.game_mode == GameState.GameMode.ONE_BULLET) else (base_t + 0.35)
 	pistol_viewmodel.trigger_reload(is_empty, _reload_timer)
-	play_local_sfx("reload_start", -1.5 if SfxSynth.has_custom_reload() else -5.0)
+	if not _is_shotgun_reloading:
+		play_local_sfx("reload_start", -1.5 if SfxSynth.has_custom_reload() else -5.0)
 
 
 func get_current_spread_radians() -> float:
@@ -2319,6 +2445,8 @@ func _fire_pistol() -> void:
 	pistol_viewmodel.trigger_fire_effect(vfx_node, ammo <= 0)
 	var sfx_name := str(wdef.get("sfx", "pistol"))
 	play_local_sfx(sfx_name, -2.5)
+	if GameState.selected_weapon == GameState.WeaponType.SHOTGUN and ammo > 0:
+		_sg_pump_sfx_timer = 0.16
 	var r_str := 0.55 if pellets > 1 else (0.48 if recoil_deg > 2.0 else 0.32)
 	GameState.rumble_gamepad(r_str, r_str * 0.65, 0.09 if r_str > 0.4 else 0.065)
 
@@ -2416,7 +2544,13 @@ func _emit_hud_state() -> void:
 		NetworkManager.report_local_max_bhop(speed_u_now)
 	_hud_state_dict["ammo"] = ammo
 	_hud_state_dict["holding_knife"] = holding_knife
-	_hud_state_dict["weapon_name"] = "CUCHILLO" if holding_knife else str(GameState.get_weapon_def()["name"])
+	if holding_knife:
+		var k_idx := clampi(GameState.knife_skin_id, 0, GameState.KNIFE_SKINS.size() - 1)
+		_hud_state_dict["weapon_name"] = str(GameState.KNIFE_SKINS[k_idx]["name"])
+	elif GameState.selected_weapon == GameState.WeaponType.USPS and GameState.weapon_printstream_skin:
+		_hud_state_dict["weapon_name"] = "USP-S Printstream"
+	else:
+		_hud_state_dict["weapon_name"] = str(GameState.get_weapon_def()["name"])
 	_hud_state_dict["mag_size"] = get_pistol_mag_size()
 	_hud_state_dict["is_reloading"] = is_reloading
 	_hud_state_dict["speed_units"] = int(round(hspeed * GameState.SPEED_DISPLAY_MULTIPLIER))

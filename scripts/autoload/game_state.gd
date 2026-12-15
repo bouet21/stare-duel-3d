@@ -94,7 +94,7 @@ const WEAPON_DEFS: Array[Dictionary] = [
 	},
 	{
 		"id": 2,
-		"name": "Escopeta Recortada",
+		"name": "Escopeta Pump",
 		"body_dmg": 12,
 		"head_dmg": 22,
 		"mag_size": 4,
