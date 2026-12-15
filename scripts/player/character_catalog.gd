@@ -1538,7 +1538,7 @@ static func _build_third_person_weapon_rig(parent: Node3D) -> Dictionary:
 	# 4. Real 3D M9 Bayonet (6 selectable skins, built lazily on equip in exact CS2 1st-person diagonal combat hold!)
 	var knife := Node3D.new()
 	knife.name = "ThirdPersonKnife"
-	var k_blade_dir := Vector3(-0.86, 0.36, -0.36).normalized()
+	var k_blade_dir := Vector3(0, 1, -0.36).normalized()
 	var k_ring_dir := Vector3(-0.34, -0.90, 0.26).normalized()
 	var k_bz := -k_blade_dir
 	var k_by := (k_ring_dir - k_bz * k_ring_dir.dot(k_bz)).normalized()
