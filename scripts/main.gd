@@ -192,6 +192,9 @@ func _on_disconnect_requested() -> void:
 
 
 func _apply_viewmodel_graphics() -> void:
+	if viewmodel_container != null:
+		# stretch_shrink = 2 cuts Viewmodel SubViewport pixel count by 4x on both Vulkan AND OpenGL 3!
+		viewmodel_container.stretch_shrink = 2 if (GameState.potato_shading or GameState.render_scale <= 0.60) else 1
 	if viewmodel_viewport != null:
 		var msaa_enum := Viewport.MSAA_DISABLED
 		if GameState.msaa_mode == 1:
@@ -199,6 +202,8 @@ func _apply_viewmodel_graphics() -> void:
 		elif GameState.msaa_mode >= 2:
 			msaa_enum = Viewport.MSAA_4X
 		viewmodel_viewport.msaa_3d = msaa_enum
+		viewmodel_viewport.scaling_3d_scale = clampf(GameState.render_scale, 0.50, 1.0)
+		viewmodel_viewport.mesh_lod_threshold = 4.0 if GameState.potato_shading else 1.0
 
 
 func _clear_world() -> void:

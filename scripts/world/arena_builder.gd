@@ -44,11 +44,58 @@ static var _shared_lamp_mats: Dictionary = {}
 static var _shared_spring_mats: Dictionary = {}
 
 static var _materials_ready: bool = false
+static var _mat_snapshots: Array[Dictionary] = []
+static var _potato_applied: bool = false
 var _climb_links: Array[Dictionary] = []
 
 
 func _ready() -> void:
 	_ensure_materials()
+
+
+static func _register_arena_mat(mat: StandardMaterial3D, flat_color: Color) -> void:
+	if mat == null:
+		return
+	_mat_snapshots.append({
+		"mat": mat,
+		"tex": mat.albedo_texture,
+		"albedo": mat.albedo_color,
+		"flat": flat_color,
+		"triplanar": mat.uv1_triplanar,
+		"world_triplanar": mat.uv1_world_triplanar,
+		"roughness": mat.roughness,
+		"metallic": mat.metallic,
+	})
+
+
+static func apply_graphics_mode(potato: bool) -> void:
+	if not _materials_ready:
+		return
+	_potato_applied = potato
+	for snap in _mat_snapshots:
+		var m := snap["mat"] as StandardMaterial3D
+		if m == null:
+			continue
+		if potato:
+			m.albedo_texture = null
+			m.albedo_color = snap["flat"]
+			m.uv1_triplanar = false
+			m.uv1_world_triplanar = false
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
+			m.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+			m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+			m.roughness = 1.0
+			m.metallic = 0.0
+		else:
+			m.albedo_texture = snap["tex"]
+			m.albedo_color = snap["albedo"]
+			m.uv1_triplanar = snap["triplanar"]
+			m.uv1_world_triplanar = snap["world_triplanar"]
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+			m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
+			m.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+			m.roughness = snap["roughness"]
+			m.metallic = snap["metallic"]
 
 
 func _ensure_materials() -> void:
@@ -159,6 +206,29 @@ func _ensure_materials() -> void:
 	_mat_ramp.uv1_triplanar = true
 	_mat_ramp.uv1_world_triplanar = true
 	_mat_ramp.uv1_scale = Vector3(0.55, 0.55, 0.55)
+
+	# Register all arena materials so Potato Shading can switch cleanly between full PBR triplanar
+	# and ultra-fast flat vertex-lit esports colors (0 triplanar fetches, 0 GGX specular!)
+	_mat_snapshots.clear()
+	_register_arena_mat(_mat_floor, Color(0.15, 0.16, 0.19))
+	_register_arena_mat(_mat_floor_accent, Color(0.20, 0.19, 0.22))
+	_register_arena_mat(_mat_wall, Color(0.27, 0.26, 0.28))
+	_register_arena_mat(_mat_wall_trim, Color(0.16, 0.19, 0.24))
+	_register_arena_mat(_mat_concrete, Color(0.23, 0.25, 0.29))
+	_register_arena_mat(_mat_steel_dark, Color(0.11, 0.13, 0.17))
+	_register_arena_mat(_mat_crate, Color(0.32, 0.22, 0.13))
+	_register_arena_mat(_mat_container_blue, Color(0.10, 0.20, 0.34))
+	_register_arena_mat(_mat_container_red, Color(0.34, 0.10, 0.11))
+	_register_arena_mat(_mat_ramp, Color(0.22, 0.26, 0.32))
+	_register_arena_mat(_mat_dev_grey, Color(0.14, 0.16, 0.20))
+	_register_arena_mat(_mat_dev_orange, Color(0.46, 0.18, 0.12))
+	_register_arena_mat(_mat_dev_teal, Color(0.10, 0.28, 0.36))
+	_register_arena_mat(_mat_brick, Color(0.38, 0.17, 0.14))
+	_register_arena_mat(_mat_wood_planks, Color(0.34, 0.22, 0.12))
+	_register_arena_mat(_mat_stone_block, Color(0.24, 0.25, 0.29))
+	_register_arena_mat(_mat_tile_floor, Color(0.18, 0.21, 0.26))
+	_register_arena_mat(_mat_metal_plate, Color(0.20, 0.23, 0.28))
+	apply_graphics_mode(GameState.potato_shading)
 
 
 func _make_brick_mat(rng: RandomNumberGenerator) -> StandardMaterial3D:

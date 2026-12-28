@@ -34,6 +34,8 @@ class CrosshairPreviewBox extends Control:
 			draw_circle(c, maxf(1.5, thick * 0.75), col)
 
 var _stage_3d: SubViewportContainer
+var _low_spec_bg: TextureRect
+var _low_spec_pill: PanelContainer
 var _lobby_music_player: AudioStreamPlayer
 var _active_page: int = 0 # 0 = JUGAR, 1 = TAQUILLA, 2 = MULTIJUGADOR
 var _preview_as_entity: bool = false
@@ -255,6 +257,17 @@ func _process(delta: float) -> void:
 func _on_video_settings_changed() -> void:
 	if _video_sync_cb.is_valid():
 		_video_sync_cb.call()
+	_sync_low_spec_lobby_backdrop()
+
+
+func _sync_low_spec_lobby_backdrop() -> void:
+	var use_3d := GameState.lobby_3d_enabled
+	if _low_spec_bg != null:
+		_low_spec_bg.visible = not use_3d
+	if _low_spec_pill != null:
+		_low_spec_pill.visible = (not use_3d) and (_active_page != 2)
+	if use_3d and visible:
+		_update_3d_squad()
 
 
 func _on_audio_settings_changed() -> void:
@@ -300,10 +313,58 @@ func _refresh_gamepad_settings_ui() -> void:
 
 
 func _build_ui() -> void:
+	# 0. Zero-GPU-cost dark tactical gradient backdrop (active when Lobby 3D is OFF in Ultra-Bajo mode!)
+	_low_spec_bg = TextureRect.new()
+	_low_spec_bg.name = "LowSpecBackdrop"
+	_low_spec_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_low_spec_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_low_spec_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	var g_bg := GradientTexture2D.new()
+	g_bg.width = 4
+	g_bg.height = 128
+	g_bg.fill_from = Vector2(0.0, 0.0)
+	g_bg.fill_to = Vector2(0.0, 1.0)
+	var bg_grad := Gradient.new()
+	bg_grad.colors = PackedColorArray([Color(0.025, 0.036, 0.068, 1.0), Color(0.012, 0.016, 0.030, 1.0)])
+	g_bg.gradient = bg_grad
+	_low_spec_bg.texture = g_bg
+	_low_spec_bg.visible = not GameState.lobby_3d_enabled
+	add_child(_low_spec_bg)
+
 	# 1. Live Fortnite-Style 3D Squad Stage Background
 	_stage_3d = LobbyStage3DScript.new()
 	_stage_3d.name = "LobbyStage3D"
 	add_child(_stage_3d)
+
+	# Compact optional pill in center when Lobby 3D is OFF so player knows why & can toggle in 1 click
+	_low_spec_pill = UiTheme.make_glass_card(Color(0.24, 0.88, 1.0, 0.45), 2, 16, 10)
+	_low_spec_pill.anchor_left = 0.5
+	_low_spec_pill.anchor_right = 0.5
+	_low_spec_pill.anchor_top = 0.5
+	_low_spec_pill.anchor_bottom = 0.5
+	_low_spec_pill.offset_left = -190
+	_low_spec_pill.offset_right = 190
+	_low_spec_pill.offset_top = -36
+	_low_spec_pill.offset_bottom = 36
+	var pill_v := VBoxContainer.new()
+	pill_v.alignment = BoxContainer.ALIGNMENT_CENTER
+	pill_v.add_theme_constant_override("separation", 6)
+	_low_spec_pill.add_child(pill_v)
+	var pill_lbl := Label.new()
+	pill_lbl.text = "MODO RENDIMIENTO · FONDO 3D DESACTIVADO"
+	pill_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pill_lbl.add_theme_font_size_override("font_size", 11)
+	pill_lbl.add_theme_color_override("font_color", UiTheme.COL_CYAN)
+	pill_v.add_child(pill_lbl)
+	var pill_btn := Button.new()
+	pill_btn.text = "Activar vista 3D en Lobby"
+	pill_btn.custom_minimum_size = Vector2(180, 24)
+	pill_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	UiTheme.style_button(pill_btn, "subtle", 11)
+	pill_btn.pressed.connect(func() -> void: GameState.set_lobby_3d_enabled(true))
+	pill_v.add_child(pill_btn)
+	_low_spec_pill.visible = not GameState.lobby_3d_enabled
+	add_child(_low_spec_pill)
 
 	# Subtle top & bottom gradient scrims for crisp readability (MOUSE_FILTER_IGNORE so 360 drag works!)
 	var top_scrim := TextureRect.new()
@@ -2133,6 +2194,7 @@ func _set_page(idx: int) -> void:
 	if _stage_3d != null:
 		_stage_3d.set_camera_mode(1 if _active_page == 1 else 0)
 		_update_3d_squad()
+	_sync_low_spec_lobby_backdrop()
 
 
 func _update_preview_buttons() -> void:
@@ -2312,7 +2374,7 @@ func _on_status_message(text: String) -> void:
 
 
 func _update_3d_squad() -> void:
-	if _stage_3d == null:
+	if _stage_3d == null or not GameState.lobby_3d_enabled:
 		return
 	var slots: Array[Dictionary] = []
 	var connected := NetworkManager.transport_mode != GameState.TransportMode.NONE

@@ -181,12 +181,16 @@ var fps_limit: int = 0
 var vsync_enabled: bool = false
 var show_fps_counter: bool = true
 var fullscreen_enabled: bool = false
-# Graphics quality preferences (for running smoothly on any PC!)
-var graphics_preset: int = 2 # 0 = Bajo, 1 = Medio, 2 = Alto, 3 = Personalizado
+# Graphics quality preferences (for running smoothly on any PC, including Intel HD iGPUs!)
+var graphics_preset: int = 3 # 0 = Ultra-Bajo (iGPU), 1 = Bajo, 2 = Medio, 3 = Alto, 4 = Personalizado
 var msaa_mode: int = 1       # 0 = OFF, 1 = 2x, 2 = 4x
-var render_scale: float = 1.0 # 0.65, 0.75, 0.85, 1.0
+var render_scale: float = 1.0 # 0.50 .. 1.0
 var shadows_enabled: bool = true
 var glow_enabled: bool = true
+var dynamic_lights_enabled: bool = true
+var potato_shading: bool = false
+var lobby_3d_enabled: bool = true
+var auto_low_spec_applied: bool = false
 
 const REBINDABLE_ACTIONS: Array[Dictionary] = [
 	{"action": &"move_forward", "label": "Avanzar", "type": "key", "default": KEY_W},
@@ -236,9 +240,59 @@ var blackout_xray_on: bool = true
 func _ready() -> void:
 	_setup_input_actions()
 	_setup_audio_buses()
-	load_user_settings()
+	var had_saved := load_user_settings()
+	if not had_saved:
+		_auto_configure_for_hardware()
 	apply_video_settings()
 	apply_audio_settings()
+
+
+func is_low_end_gpu_detected() -> bool:
+	if DisplayServer.get_name() == "headless":
+		return false
+	var gpu := RenderingServer.get_video_adapter_name().to_lower()
+	var method := RenderingServer.get_current_rendering_method().to_lower()
+	if method == "gl_compatibility":
+		return true
+	for kw in [
+		"intel(r) hd", "intel hd", "hd graphics", "intel(r) uhd", "uhd graphics",
+		"gma ", "mesa intel", "llvmpipe", "softpipe", "swiftshader", "microsoft basic",
+		"radeon(tm) graphics", "vega 3", "vega 6", "vega 8",
+		"geforce gt ", "geforce 6", "geforce 7", "geforce 8", "geforce 9", "quadro nvs"
+	]:
+		if gpu.contains(kw):
+			return true
+	return false
+
+
+func get_renderer_summary() -> String:
+	if DisplayServer.get_name() == "headless":
+		return "Headless"
+	var gpu := RenderingServer.get_video_adapter_name()
+	if gpu.is_empty():
+		gpu = "GPU desconocida"
+	var method := RenderingServer.get_current_rendering_method()
+	var api := "OpenGL 3 (Compat)" if method == "gl_compatibility" else ("Vulkan Mobile" if method == "mobile" else "Vulkan Forward+")
+	return "%s · %s" % [gpu, api]
+
+
+func _auto_configure_for_hardware() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var gpu := RenderingServer.get_video_adapter_name().to_lower()
+	var method := RenderingServer.get_current_rendering_method().to_lower()
+	var is_very_old := (method == "gl_compatibility")
+	for kw in ["intel(r) hd", "intel hd", "hd graphics", "gma ", "llvmpipe", "softpipe", "swiftshader", "microsoft basic"]:
+		if gpu.contains(kw):
+			is_very_old = true
+			break
+	if is_very_old:
+		auto_low_spec_applied = true
+		set_graphics_preset(0) # Ultra-Bajo (PC Patata / Intel HD)
+		return
+	if is_low_end_gpu_detected():
+		auto_low_spec_applied = true
+		set_graphics_preset(1) # Bajo (iGPU moderna)
 
 
 func get_default_round_duration(mode: int = -1) -> int:
@@ -347,10 +401,10 @@ func set_music_volume(v: float) -> void:
 	save_user_settings()
 
 
-func load_user_settings() -> void:
+func load_user_settings() -> bool:
 	var cfg := ConfigFile.new()
 	if cfg.load(SETTINGS_PATH) != OK:
-		return
+		return false
 	mouse_sensitivity = clampf(float(cfg.get_value("controls", "mouse_sensitivity", mouse_sensitivity)), 0.0005, 0.006)
 	viewmodel_fov = clampf(float(cfg.get_value("controls", "viewmodel_fov", viewmodel_fov)), 54.0, 78.0)
 	gamepad_sensitivity = clampf(float(cfg.get_value("controls", "gamepad_sensitivity", gamepad_sensitivity)), 0.8, 6.5)
@@ -366,11 +420,20 @@ func load_user_settings() -> void:
 	vsync_enabled = bool(cfg.get_value("video", "vsync_enabled", false))
 	show_fps_counter = bool(cfg.get_value("video", "show_fps_counter", true))
 	fullscreen_enabled = bool(cfg.get_value("video", "fullscreen_enabled", false))
-	graphics_preset = clampi(int(cfg.get_value("graphics", "preset", 2)), 0, 3)
+	var has_v2 := bool(cfg.get_value("graphics", "schema_v2", false))
+	if has_v2:
+		graphics_preset = clampi(int(cfg.get_value("graphics", "preset", 3)), 0, 4)
+	else:
+		# Migrate legacy v1 presets (0=Bajo, 1=Medio, 2=Alto, 3=Personalizado) -> v2 (+1)
+		var old_p := clampi(int(cfg.get_value("graphics", "preset", 2)), 0, 3)
+		graphics_preset = old_p + 1
 	msaa_mode = clampi(int(cfg.get_value("graphics", "msaa_mode", 1)), 0, 2)
-	render_scale = clampf(float(cfg.get_value("graphics", "render_scale", 1.0)), 0.55, 1.0)
+	render_scale = clampf(float(cfg.get_value("graphics", "render_scale", 1.0)), 0.50, 1.0)
 	shadows_enabled = bool(cfg.get_value("graphics", "shadows_enabled", true))
 	glow_enabled = bool(cfg.get_value("graphics", "glow_enabled", true))
+	dynamic_lights_enabled = bool(cfg.get_value("graphics", "dynamic_lights_enabled", graphics_preset >= 2))
+	potato_shading = bool(cfg.get_value("graphics", "potato_shading", graphics_preset == 0))
+	lobby_3d_enabled = bool(cfg.get_value("graphics", "lobby_3d_enabled", graphics_preset != 0))
 	sfx_volume = clampf(float(cfg.get_value("audio", "sfx_volume", 0.85)), 0.0, 1.0)
 	music_volume = clampf(float(cfg.get_value("audio", "music_volume", 0.45)), 0.0, 1.0)
 	voice_volume = clampf(float(cfg.get_value("audio", "voice_volume", 1.0)), 0.0, 1.5)
@@ -403,6 +466,7 @@ func load_user_settings() -> void:
 					ev = mev
 				if ev != null:
 					_apply_primary_bind(act, ev)
+	return true
 
 
 func save_user_settings() -> void:
@@ -422,11 +486,15 @@ func save_user_settings() -> void:
 	cfg.set_value("video", "vsync_enabled", vsync_enabled)
 	cfg.set_value("video", "show_fps_counter", show_fps_counter)
 	cfg.set_value("video", "fullscreen_enabled", fullscreen_enabled)
+	cfg.set_value("graphics", "schema_v2", true)
 	cfg.set_value("graphics", "preset", graphics_preset)
 	cfg.set_value("graphics", "msaa_mode", msaa_mode)
 	cfg.set_value("graphics", "render_scale", render_scale)
 	cfg.set_value("graphics", "shadows_enabled", shadows_enabled)
 	cfg.set_value("graphics", "glow_enabled", glow_enabled)
+	cfg.set_value("graphics", "dynamic_lights_enabled", dynamic_lights_enabled)
+	cfg.set_value("graphics", "potato_shading", potato_shading)
+	cfg.set_value("graphics", "lobby_3d_enabled", lobby_3d_enabled)
 	cfg.set_value("audio", "sfx_volume", sfx_volume)
 	cfg.set_value("audio", "music_volume", music_volume)
 	cfg.set_value("audio", "voice_volume", voice_volume)
@@ -464,10 +532,19 @@ func apply_video_settings() -> void:
 		elif msaa_mode >= 2:
 			msaa_enum = Viewport.MSAA_4X
 		vp.msaa_3d = msaa_enum
-		vp.scaling_3d_scale = clampf(render_scale, 0.55, 1.0)
+		vp.scaling_3d_scale = clampf(render_scale, 0.50, 1.0)
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.mesh_lod_threshold = 4.0 if potato_shading else (2.0 if graphics_preset <= 1 else 1.0)
+		# Zero positional lights in Stare Duel 3D cast shadows -> disable unused 4096x4096 shadow atlas (~64 MB VRAM!)
+		vp.positional_shadow_atlas_size = 0
+		vp.positional_shadow_atlas_quad_0 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
+		vp.positional_shadow_atlas_quad_1 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
+		vp.positional_shadow_atlas_quad_2 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
+		vp.positional_shadow_atlas_quad_3 = Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_DISABLED
 
 	if DisplayServer.get_name() != "headless":
+		var dir_shd_size := 512 if not shadows_enabled else (1024 if graphics_preset <= 2 else 2048)
+		RenderingServer.directional_shadow_atlas_set_size(dir_shd_size, true)
 		var mode := DisplayServer.VSYNC_ENABLED if vsync_enabled else DisplayServer.VSYNC_DISABLED
 		DisplayServer.window_set_vsync_mode(mode)
 		var target_win_mode := DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen_enabled else DisplayServer.WINDOW_MODE_WINDOWED
@@ -478,51 +555,89 @@ func apply_video_settings() -> void:
 
 
 func set_graphics_preset(preset_idx: int) -> void:
-	graphics_preset = clampi(preset_idx, 0, 2)
+	graphics_preset = clampi(preset_idx, 0, 3)
 	match graphics_preset:
-		0: # Bajo (PC humilde / máximos FPS)
+		0: # Ultra-Bajo (PC Patata / Intel HD integrados)
+			msaa_mode = 0
+			render_scale = 0.55
+			shadows_enabled = false
+			glow_enabled = false
+			dynamic_lights_enabled = false
+			potato_shading = true
+			lobby_3d_enabled = false
+		1: # Bajo (Portátil / iGPU moderna)
 			msaa_mode = 0
 			render_scale = 0.70
 			shadows_enabled = false
 			glow_enabled = false
-		1: # Medio (Equilibrado)
+			dynamic_lights_enabled = false
+			potato_shading = false
+			lobby_3d_enabled = true
+		2: # Medio (Equilibrado)
 			msaa_mode = 1
 			render_scale = 0.85
 			shadows_enabled = true
 			glow_enabled = false
-		2: # Alto (Máxima calidad)
+			dynamic_lights_enabled = true
+			potato_shading = false
+			lobby_3d_enabled = true
+		3: # Alto (Máxima calidad)
 			msaa_mode = 2
 			render_scale = 1.0
 			shadows_enabled = true
 			glow_enabled = true
+			dynamic_lights_enabled = true
+			potato_shading = false
+			lobby_3d_enabled = true
 	apply_video_settings()
 	save_user_settings()
 
 
 func set_msaa_mode(mode_idx: int) -> void:
 	msaa_mode = clampi(mode_idx, 0, 2)
-	graphics_preset = 3
+	graphics_preset = 4
 	apply_video_settings()
 	save_user_settings()
 
 
 func set_render_scale(scale_val: float) -> void:
-	render_scale = clampf(scale_val, 0.55, 1.0)
-	graphics_preset = 3
+	render_scale = clampf(scale_val, 0.50, 1.0)
+	graphics_preset = 4
 	apply_video_settings()
 	save_user_settings()
 
 
 func set_shadows_enabled(enabled: bool) -> void:
 	shadows_enabled = enabled
-	graphics_preset = 3
+	graphics_preset = 4
 	apply_video_settings()
 	save_user_settings()
 
 
 func set_glow_enabled(enabled: bool) -> void:
 	glow_enabled = enabled
-	graphics_preset = 3
+	graphics_preset = 4
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_dynamic_lights_enabled(enabled: bool) -> void:
+	dynamic_lights_enabled = enabled
+	graphics_preset = 4
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_potato_shading(enabled: bool) -> void:
+	potato_shading = enabled
+	graphics_preset = 4
+	apply_video_settings()
+	save_user_settings()
+
+
+func set_lobby_3d_enabled(enabled: bool) -> void:
+	lobby_3d_enabled = enabled
+	graphics_preset = 4
 	apply_video_settings()
 	save_user_settings()
 

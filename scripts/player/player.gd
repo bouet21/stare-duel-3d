@@ -201,6 +201,8 @@ var _tactical_flashlight: SpotLight3D = null
 var _entity_night_glow: OmniLight3D = null
 var _entity_vision_beam: SpotLight3D = null
 var _viewmodel_fill_light: OmniLight3D = null
+var _viewmodel_rim_light: OmniLight3D = null
+var _viewmodel_bounce_light: OmniLight3D = null
 
 
 func _ready() -> void:
@@ -251,7 +253,10 @@ func _ready() -> void:
 		viewmodel_root.visible = false
 		name_label.visible = true
 
+	if not GameState.video_settings_changed.is_connected(_apply_player_graphics):
+		GameState.video_settings_changed.connect(_apply_player_graphics)
 	apply_role_appearance()
+	_apply_player_graphics()
 
 
 func _setup_local_horror_lights() -> void:
@@ -304,23 +309,36 @@ func _setup_local_horror_lights() -> void:
 	_viewmodel_fill_light.light_cull_mask = 4
 	camera.add_child(_viewmodel_fill_light)
 
-	var vm_rim := OmniLight3D.new()
-	vm_rim.name = "ViewmodelRimLight"
-	vm_rim.position = Vector3(0.32, 0.16, -0.58)
-	vm_rim.light_color = Color(0.86, 0.94, 1.0)
-	vm_rim.light_energy = 1.9
-	vm_rim.omni_range = 4.0
-	vm_rim.light_cull_mask = 4
-	camera.add_child(vm_rim)
+	_viewmodel_rim_light = OmniLight3D.new()
+	_viewmodel_rim_light.name = "ViewmodelRimLight"
+	_viewmodel_rim_light.position = Vector3(0.32, 0.16, -0.58)
+	_viewmodel_rim_light.light_color = Color(0.86, 0.94, 1.0)
+	_viewmodel_rim_light.light_energy = 1.9
+	_viewmodel_rim_light.omni_range = 4.0
+	_viewmodel_rim_light.light_cull_mask = 4
+	camera.add_child(_viewmodel_rim_light)
 
-	var vm_bounce := OmniLight3D.new()
-	vm_bounce.name = "ViewmodelBounceLight"
-	vm_bounce.position = Vector3(-0.08, -0.06, 0.04)
-	vm_bounce.light_color = Color(0.92, 0.95, 1.0)
-	vm_bounce.light_energy = 1.65
-	vm_bounce.omni_range = 3.2
-	vm_bounce.light_cull_mask = 4
-	camera.add_child(vm_bounce)
+	_viewmodel_bounce_light = OmniLight3D.new()
+	_viewmodel_bounce_light.name = "ViewmodelBounceLight"
+	_viewmodel_bounce_light.position = Vector3(-0.08, -0.06, 0.04)
+	_viewmodel_bounce_light.light_color = Color(0.92, 0.95, 1.0)
+	_viewmodel_bounce_light.light_energy = 1.65
+	_viewmodel_bounce_light.omni_range = 3.2
+	_viewmodel_bounce_light.light_cull_mask = 4
+	camera.add_child(_viewmodel_bounce_light)
+
+
+func _apply_player_graphics() -> void:
+	if camera != null:
+		camera.far = 95.0 if GameState.potato_shading else 240.0
+	var dyn := GameState.dynamic_lights_enabled
+	if _viewmodel_fill_light != null:
+		_viewmodel_fill_light.light_energy = 4.3 if not dyn else 3.2
+	if _viewmodel_rim_light != null:
+		_viewmodel_rim_light.visible = dyn
+	if _viewmodel_bounce_light != null:
+		_viewmodel_bounce_light.visible = dyn
+	_update_flashlight_visuals()
 
 
 func _setup_xray_materials() -> void:
@@ -601,7 +619,8 @@ func _update_flashlight_visuals() -> void:
 			_entity_vision_beam.spot_range = 34.0 if is_blackout else 24.0
 			_entity_vision_beam.spot_angle = 56.0 if is_blackout else 48.0
 	else:
-		if is_blackout and show_shooter_light:
+		var allow_remote_light := is_deep or (is_blackout and GameState.dynamic_lights_enabled)
+		if allow_remote_light and show_shooter_light:
 			if _remote_flashlight == null:
 				_remote_flashlight = SpotLight3D.new()
 				_remote_flashlight.name = "RemoteFlashlight"
@@ -858,6 +877,8 @@ func _is_local_authority() -> bool:
 func _exit_tree() -> void:
 	if Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
 		Input.joy_connection_changed.disconnect(_on_joy_connection_changed)
+	if GameState.video_settings_changed.is_connected(_apply_player_graphics):
+		GameState.video_settings_changed.disconnect(_apply_player_graphics)
 	_restore_pov_hidden_target()
 
 

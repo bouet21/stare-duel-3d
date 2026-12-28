@@ -3,19 +3,20 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://blgv2yw0861gt"
-path="res://.godot/imported/usp_silencer_default_ao_tga_dcc4bd00_orm_580668222_1@channel.png-8035dbe9a29745349f332279080307ed.ctex"
+path.s3tc="res://.godot/imported/usp_silencer_default_ao_tga_dcc4bd00_orm_580668222_1@channel.png-8035dbe9a29745349f332279080307ed.s3tc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc"],
+"vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/models/pistol-usp-s-weapon-model-cs2/textures/usp_silencer_default_ao_tga_dcc4bd00_orm_580668222_1@channel.png"
-dest_files=["res://.godot/imported/usp_silencer_default_ao_tga_dcc4bd00_orm_580668222_1@channel.png-8035dbe9a29745349f332279080307ed.ctex"]
+dest_files=["res://.godot/imported/usp_silencer_default_ao_tga_dcc4bd00_orm_580668222_1@channel.png-8035dbe9a29745349f332279080307ed.s3tc.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/high_quality_mode=0
 compress/lossy_quality=0.7
@@ -24,7 +25,7 @@ compress/rdo_quality_loss=0.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0
-mipmaps/generate=false
+mipmaps/generate=true
 mipmaps/limit=-1
 mipmaps/preserve_alpha_test_coverage=false
 mipmaps/alpha_test_threshold=0.5
@@ -39,5 +40,5 @@ process/premult_alpha=false
 process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
-process/size_limit=0
-detect_3d/compress_to=1
+process/size_limit=1024
+detect_3d/compress_to=0

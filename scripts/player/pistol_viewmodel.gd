@@ -81,6 +81,7 @@ var _arm_r_base_rot: Quaternion = Quaternion.IDENTITY
 var _arms_base_cached: bool = false
 var _f_is_r_index: PackedByteArray = PackedByteArray()
 var _f_r_mid_indices: PackedInt32Array = PackedInt32Array()
+var _finger_sync_tick: int = 0
 
 var _usps_mesh: MeshInstance3D = null
 var _usps_root: Node3D = null
@@ -732,7 +733,11 @@ func _sync_cs_gloves_pose() -> void:
 		_dst_base_valid[dst_h] = 1
 
 	# 2. Copy exact live rotations for all 30 finger phalanges WITH hand delta rotation applied
-	#    Tracking global bases locally avoids 30x full 55-bone Skeleton3D cache invalidations per frame!
+	#    In Potato Shading mode, throttle secondary finger bone updates to every 2nd frame (halves CPU cost on dual-core i5s
+	#    while keeping wrist/hand/weapon tracking 100% locked every single frame!).
+	_finger_sync_tick += 1
+	if GameState.potato_shading and (_finger_sync_tick & 1) == 1 and not _is_reloading and _knife_slash_timer <= 0.0:
+		return
 	var f_count := _f_src_bones.size()
 	for i in range(f_count):
 		var g_src := _arms_skel.get_bone_global_pose(_f_src_bones[i])
@@ -1201,7 +1206,7 @@ func trigger_fire_effect(world_vfx_parent: Node, is_last_round: bool = false) ->
 		_muzzle_flash_group.rotation.z = randf() * TAU
 		var s := randf_range(1.15, 1.65) if _active_weapon_id != GameState.WeaponType.USPS else randf_range(0.86, 1.24)
 		_muzzle_flash_group.scale = Vector3(s, s, randf_range(1.1, 1.55) if _active_weapon_id != GameState.WeaponType.USPS else randf_range(0.92, 1.28))
-	if _muzzle_flash_light != null:
+	if _muzzle_flash_light != null and GameState.dynamic_lights_enabled and not GameState.potato_shading:
 		_muzzle_flash_light.visible = true
 		_muzzle_flash_light.light_energy = randf_range(2.8, 3.6) if _active_weapon_id != GameState.WeaponType.USPS else randf_range(2.1, 2.8)
 
@@ -1210,7 +1215,7 @@ func trigger_fire_effect(world_vfx_parent: Node, is_last_round: bool = false) ->
 		_anim_player.stop()
 		_anim_player.play("Rig|MK_Shot", 0.0, 1.45)
 
-	if world_vfx_parent != null and _ejection_point != null:
+	if not GameState.potato_shading and world_vfx_parent != null and _ejection_point != null:
 		if _shared_shell_mesh == null:
 			_shared_shell_mesh = CylinderMesh.new()
 			_shared_shell_mesh.top_radius = 0.0052

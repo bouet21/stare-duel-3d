@@ -218,26 +218,37 @@ static func make_divider() -> ColorRect:
 	return sep
 
 
-## Builds the complete reusable Video & Graphics section (Quality Presets Bajo/Medio/Alto,
-## MSAA, 3D Render Scale, Shadows, Bloom, VSync, Internal FPS Limiter, FPS Counter, Fullscreen).
+## Builds the complete reusable Video & Graphics section (Quality Presets Ultra-Bajo/Bajo/Medio/Alto,
+## MSAA, 3D Render Scale, Shadows, Bloom, Dynamic Lights, Potato Shading, Lobby 3D, VSync, Internal FPS Limiter).
 static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 	parent.add_child(make_section_header("GRÁFICOS Y RENDIMIENTO", COL_CYAN))
 
-	# Quality Preset row: Bajo / Medio / Alto
-	var qual_row := HBoxContainer.new()
-	qual_row.add_theme_constant_override("separation", 6)
-	parent.add_child(qual_row)
+	# Detected GPU + active graphics API summary (super helpful on laptops with Intel HD / dual GPU!)
+	var gpu_lbl := Label.new()
+	gpu_lbl.text = "GPU: %s" % GameState.get_renderer_summary()
+	gpu_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	gpu_lbl.add_theme_font_size_override("font_size", 11)
+	gpu_lbl.add_theme_color_override("font_color", COL_AMBER if GameState.is_low_end_gpu_detected() else COL_TEXT_SUB)
+	parent.add_child(gpu_lbl)
+
+	# Quality Preset row: Ultra-Bajo (iGPU) / Bajo / Medio / Alto
 	var qual_lbl := Label.new()
-	qual_lbl.text = "Calidad gráfica:"
-	qual_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	qual_lbl.add_theme_font_size_override("font_size", 13)
-	qual_row.add_child(qual_lbl)
+	qual_lbl.text = "Perfil gráfico:"
+	qual_lbl.add_theme_font_size_override("font_size", 12)
+	qual_lbl.add_theme_color_override("font_color", COL_TEXT_SUB)
+	parent.add_child(qual_lbl)
+
+	var qual_row := HBoxContainer.new()
+	qual_row.add_theme_constant_override("separation", 5)
+	parent.add_child(qual_row)
 	var qual_btns: Array[Button] = []
-	for qi in range(3):
+	var qual_names := ["Ultra-Bajo", "Bajo", "Medio", "Alto"]
+	for qi in range(4):
 		var qb := Button.new()
-		qb.text = ["Bajo", "Medio", "Alto"][qi]
-		qb.custom_minimum_size = Vector2(64, 28)
-		style_button(qb, "subtle", 12)
+		qb.text = qual_names[qi]
+		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		qb.custom_minimum_size = Vector2(0, 28)
+		style_button(qb, "subtle", 11)
 		qual_row.add_child(qb)
 		qual_btns.append(qb)
 
@@ -251,7 +262,7 @@ static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 	msaa_lbl.add_theme_font_size_override("font_size", 12)
 	msaa_row.add_child(msaa_lbl)
 	var msaa_opt := OptionButton.new()
-	msaa_opt.custom_minimum_size = Vector2(115, 28)
+	msaa_opt.custom_minimum_size = Vector2(130, 28)
 	style_input(msaa_opt)
 	msaa_opt.add_item("Desactivado", 0)
 	msaa_opt.add_item("MSAA 2x", 1)
@@ -267,13 +278,15 @@ static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 	scale_lbl.add_theme_font_size_override("font_size", 12)
 	scale_row.add_child(scale_lbl)
 	var scale_opt := OptionButton.new()
-	scale_opt.custom_minimum_size = Vector2(115, 28)
+	scale_opt.custom_minimum_size = Vector2(130, 28)
 	style_input(scale_opt)
-	var scale_vals: Array[float] = [0.65, 0.70, 0.85, 1.0]
-	scale_opt.add_item("65% Rápido", 0)
-	scale_opt.add_item("70% Bajo", 1)
-	scale_opt.add_item("85% Medio", 2)
-	scale_opt.add_item("100% Nativo", 3)
+	var scale_vals: Array[float] = [0.50, 0.55, 0.65, 0.70, 0.85, 1.0]
+	scale_opt.add_item("50% Patata", 0)
+	scale_opt.add_item("55% Ultra-Bajo", 1)
+	scale_opt.add_item("65% Rápido", 2)
+	scale_opt.add_item("70% Bajo", 3)
+	scale_opt.add_item("85% Medio", 4)
+	scale_opt.add_item("100% Nativo", 5)
 	scale_row.add_child(scale_opt)
 
 	# Shadows & Bloom toggles in one compact row
@@ -290,6 +303,26 @@ static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 	glow_chk.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	glow_chk.add_theme_font_size_override("font_size", 12)
 	fx_row.add_child(glow_chk)
+
+	# Low-spec optional performance toggles (Dynamic Lights + Potato Flat Shading)
+	var perf_row := HBoxContainer.new()
+	perf_row.add_theme_constant_override("separation", 12)
+	parent.add_child(perf_row)
+	var dyn_chk := CheckButton.new()
+	dyn_chk.text = "Luces dinámicas"
+	dyn_chk.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dyn_chk.add_theme_font_size_override("font_size", 12)
+	perf_row.add_child(dyn_chk)
+	var potato_chk := CheckButton.new()
+	potato_chk.text = "Modo Patata (Flat)"
+	potato_chk.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	potato_chk.add_theme_font_size_override("font_size", 12)
+	perf_row.add_child(potato_chk)
+
+	var lobby3d_chk := CheckButton.new()
+	lobby3d_chk.text = "Fondo 3D en Lobby (desactívalo para PCs antiguos)"
+	lobby3d_chk.add_theme_font_size_override("font_size", 12)
+	parent.add_child(lobby3d_chk)
 
 	parent.add_child(make_divider())
 
@@ -366,10 +399,10 @@ static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 
 	var sync_ui := func() -> void:
 		state["syncing"] = true
-		for qi in range(3):
-			style_button(qual_btns[qi], "preset_active" if GameState.graphics_preset == qi else "subtle", 12)
+		for qi in range(4):
+			style_button(qual_btns[qi], "preset_active" if GameState.graphics_preset == qi else "subtle", 11)
 		msaa_opt.selected = msaa_opt.get_item_index(GameState.msaa_mode)
-		var best_s_idx := 3
+		var best_s_idx := scale_vals.size() - 1
 		var best_diff := 99.0
 		for si in range(scale_vals.size()):
 			var d := absf(GameState.render_scale - scale_vals[si])
@@ -379,6 +412,9 @@ static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 		scale_opt.selected = best_s_idx
 		shd_chk.button_pressed = GameState.shadows_enabled
 		glow_chk.button_pressed = GameState.glow_enabled
+		dyn_chk.button_pressed = GameState.dynamic_lights_enabled
+		potato_chk.button_pressed = GameState.potato_shading
+		lobby3d_chk.button_pressed = GameState.lobby_3d_enabled
 		vsync_chk.button_pressed = GameState.vsync_enabled
 		uncap_chk.button_pressed = (GameState.fps_limit == 0)
 		show_fps_chk.button_pressed = GameState.show_fps_counter
@@ -397,7 +433,7 @@ static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 			style_button(pb, "preset_active" if GameState.fps_limit == pv else "subtle", 11)
 		state["syncing"] = false
 
-	for qi in range(3):
+	for qi in range(4):
 		var preset_i := qi
 		qual_btns[qi].pressed.connect(func() -> void:
 			GameState.set_graphics_preset(preset_i)
@@ -417,6 +453,18 @@ static func build_video_settings_section(parent: VBoxContainer) -> Dictionary:
 	glow_chk.toggled.connect(func(on: bool) -> void:
 		if not state["syncing"]:
 			GameState.set_glow_enabled(on)
+	)
+	dyn_chk.toggled.connect(func(on: bool) -> void:
+		if not state["syncing"]:
+			GameState.set_dynamic_lights_enabled(on)
+	)
+	potato_chk.toggled.connect(func(on: bool) -> void:
+		if not state["syncing"]:
+			GameState.set_potato_shading(on)
+	)
+	lobby3d_chk.toggled.connect(func(on: bool) -> void:
+		if not state["syncing"]:
+			GameState.set_lobby_3d_enabled(on)
 	)
 	vsync_chk.toggled.connect(func(on: bool) -> void:
 		if not state["syncing"]:

@@ -31,7 +31,9 @@ var _world_env: WorldEnvironment
 var _key_light: DirectionalLight3D
 var _hero_spot: SpotLight3D
 var _rim_light: OmniLight3D
+var _warm_fill: OmniLight3D
 var _motes_mmi: MultiMeshInstance3D
+var _lobby_visible_requested: bool = true
 var _mote_bases: Array[Vector3] = []
 var _mote_phases: PackedFloat32Array = PackedFloat32Array()
 
@@ -142,12 +144,12 @@ func _build_stage() -> void:
 	_rim_light.omni_range = 11.0
 	_world_root.add_child(_rim_light)
 
-	var warm_fill := OmniLight3D.new()
-	warm_fill.position = Vector3(-3.2, 2.0, 2.2)
-	warm_fill.light_color = Color(1.0, 0.36, 0.52)
-	warm_fill.light_energy = 1.15
-	warm_fill.omni_range = 10.0
-	_world_root.add_child(warm_fill)
+	_warm_fill = OmniLight3D.new()
+	_warm_fill.position = Vector3(-3.2, 2.0, 2.2)
+	_warm_fill.light_color = Color(1.0, 0.36, 0.52)
+	_warm_fill.light_energy = 1.15
+	_warm_fill.omni_range = 10.0
+	_world_root.add_child(_warm_fill)
 
 	# 3. Main circular glossy-obsidian stage floor + outer ring
 	var floor_mat := StandardMaterial3D.new()
@@ -332,12 +334,14 @@ func _build_stage() -> void:
 
 
 func set_stage_active(active: bool) -> void:
-	visible = active
-	set_process(active)
+	_lobby_visible_requested = active
+	var effective_active := active and GameState.lobby_3d_enabled
+	visible = effective_active
+	set_process(effective_active)
 	if _world_root != null:
-		_world_root.process_mode = Node.PROCESS_MODE_INHERIT if active else Node.PROCESS_MODE_DISABLED
+		_world_root.process_mode = Node.PROCESS_MODE_INHERIT if effective_active else Node.PROCESS_MODE_DISABLED
 	if _viewport != null:
-		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
+		_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if effective_active else SubViewport.UPDATE_DISABLED
 
 
 func set_camera_mode(mode: int) -> void:
@@ -356,6 +360,10 @@ func reset_hero_rotation() -> void:
 
 
 func _apply_stage_graphics() -> void:
+	set_stage_active(_lobby_visible_requested)
+	var potato := GameState.potato_shading
+	var dyn := GameState.dynamic_lights_enabled
+	stretch_shrink = 2 if (potato or GameState.render_scale <= 0.60) else 1
 	if _viewport != null:
 		var msaa_enum := Viewport.MSAA_DISABLED
 		if GameState.msaa_mode == 1:
@@ -363,12 +371,26 @@ func _apply_stage_graphics() -> void:
 		elif GameState.msaa_mode >= 2:
 			msaa_enum = Viewport.MSAA_4X
 		_viewport.msaa_3d = msaa_enum
-		_viewport.scaling_3d_scale = clampf(GameState.render_scale, 0.65, 1.0)
+		_viewport.scaling_3d_scale = clampf(GameState.render_scale, 0.50, 1.0)
+		_viewport.mesh_lod_threshold = 4.0 if potato else 1.0
 	if _key_light != null:
 		_key_light.shadow_enabled = GameState.shadows_enabled
+		_key_light.light_energy = 1.65 if not dyn else 1.25
+	if _hero_spot != null:
+		_hero_spot.visible = dyn
+	if _rim_light != null:
+		_rim_light.visible = dyn
+	if _warm_fill != null:
+		_warm_fill.visible = dyn
+	if _motes_mmi != null:
+		_motes_mmi.visible = dyn and not potato
 	if _world_env != null and _world_env.environment != null:
-		_world_env.environment.glow_enabled = GameState.glow_enabled
-		_world_env.environment.fog_enabled = (GameState.graphics_preset != 0)
+		_world_env.environment.glow_enabled = GameState.glow_enabled and not potato
+		_world_env.environment.fog_enabled = (not potato) and (GameState.graphics_preset >= 2)
+		_world_env.environment.background_mode = Environment.BG_COLOR if potato else Environment.BG_SKY
+		_world_env.environment.background_color = Color(0.022, 0.030, 0.055)
+		_world_env.environment.ambient_light_energy = 0.92 if not dyn else 0.62
+		_world_env.environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR if potato else Environment.TONE_MAPPER_ACES
 
 
 ## Updates all 3 pedestals cleanly; only rebuilds a 3D rig when its skin/role changes!
@@ -492,8 +514,8 @@ func _process(delta: float) -> void:
 		if ctrl != null and is_instance_valid(ctrl) and ctrl.has_method("update_state"):
 			ctrl.call("update_state", delta, Vector3.ZERO, 0.0, false, false, false)
 
-	# Gently drift ambient background energy motes
-	if _motes_mmi != null and _motes_mmi.multimesh != null:
+	# Gently drift ambient background energy motes (skipped when disabled in Low/Ultra-Low!)
+	if _motes_mmi != null and _motes_mmi.visible and _motes_mmi.multimesh != null:
 		var mm := _motes_mmi.multimesh
 		for m in range(_mote_bases.size()):
 			var b := _mote_bases[m]

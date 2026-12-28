@@ -84,27 +84,42 @@ func _ready() -> void:
 func _apply_arena_graphics() -> void:
 	var is_blackout := GameState.is_blackout_mode()
 	var is_deep := GameState.is_deep_blackout_mode()
+	var potato := GameState.potato_shading
+	var dyn_lights := GameState.dynamic_lights_enabled
+	ArenaBuilder.apply_graphics_mode(potato)
 	if dir_light != null:
 		dir_light.shadow_enabled = GameState.shadows_enabled
-		dir_light.light_energy = 0.004 if is_deep else (0.035 if is_blackout else 0.95)
+		if is_deep:
+			dir_light.light_energy = 0.004
+		elif is_blackout:
+			dir_light.light_energy = 0.035
+		else:
+			dir_light.light_energy = 1.22 if not dyn_lights else 0.95
 	if world_env != null and world_env.environment != null:
-		world_env.environment.glow_enabled = GameState.glow_enabled
-		world_env.environment.fog_enabled = is_blackout or (GameState.graphics_preset != 0)
+		world_env.environment.glow_enabled = GameState.glow_enabled and not potato
+		world_env.environment.fog_enabled = is_blackout or (not potato and GameState.graphics_preset >= 2)
+		world_env.environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR if potato else Environment.TONE_MAPPER_ACES
 		if is_deep:
 			world_env.environment.background_mode = Environment.BG_COLOR
 			world_env.environment.background_color = Color(0.002, 0.003, 0.006)
 			world_env.environment.ambient_light_energy = 0.008
 			world_env.environment.fog_light_color = Color(0.003, 0.004, 0.008)
 			world_env.environment.fog_density = 0.056
+		elif potato:
+			world_env.environment.background_mode = Environment.BG_COLOR
+			world_env.environment.background_color = Color(0.025, 0.034, 0.056)
+			world_env.environment.ambient_light_energy = 0.05 if is_blackout else 0.68
+			world_env.environment.fog_light_color = Color(0.035, 0.044, 0.072)
+			world_env.environment.fog_density = 0.042 if is_blackout else 0.012
 		else:
 			world_env.environment.background_mode = Environment.BG_SKY
-			world_env.environment.ambient_light_energy = 0.045 if is_blackout else 0.42
+			world_env.environment.ambient_light_energy = 0.045 if is_blackout else (0.58 if not dyn_lights else 0.42)
 			world_env.environment.fog_light_color = Color(0.052, 0.064, 0.098)
 			world_env.environment.fog_density = 0.042 if is_blackout else 0.012
-	_apply_arena_map_lights(is_blackout, is_deep)
+	_apply_arena_map_lights(is_blackout, is_deep, dyn_lights)
 
 
-func _apply_arena_map_lights(is_blackout: bool, is_deep: bool) -> void:
+func _apply_arena_map_lights(is_blackout: bool, is_deep: bool, dyn_lights: bool = true) -> void:
 	if arena_builder == null:
 		return
 	for node in arena_builder.find_children("*", "OmniLight3D", true, false):
@@ -114,7 +129,7 @@ func _apply_arena_map_lights(is_blackout: bool, is_deep: bool) -> void:
 		if not ol.has_meta("base_energy"):
 			ol.set_meta("base_energy", ol.light_energy)
 		var base_e: float = float(ol.get_meta("base_energy"))
-		if is_deep:
+		if is_deep or (not dyn_lights):
 			ol.visible = false
 		elif is_blackout:
 			ol.visible = true
